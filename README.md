@@ -19,25 +19,9 @@ Grok Build's look and feel, with Claude Code doing the work underneath, connecte
 > **Note:** I built blush for my own day-to-day use, so it follows my needs and habits, and things
 > may change without warning. You're still welcome to try it, fork it, or borrow ideas from it.
 
-```
-~/projects/app                                                          31.0K / 1.0M
-
-▌ ❯ add a div function that raises on zero                                  7:53 PM
-
-  ◆ Read calc.py
-  ◆ Write calc.py +9 -1  1.6s
-     10  def div(a, b):
-     11      """Return a divided by b; raise ZeroDivisionError if b is zero."""
-  ◆ Thought for 2.0s
-
-  I added div to calc.py …                                                  7:53 PM
-
-⁙ Responding… 4s                                                     ⇣36 [stop]
-╭──────────────────────────────────────────────────────────────────────────────╮
-│ ❯                                                                            │
-╰─────────────────────────────────────── Claude Opus 5.5 (high) · always-approve ╯
- Shift+Tab:mode  │  Ctrl+c:cancel  │  Ctrl+.:shortcuts
-```
+<p align="center">
+  <img src="docs/images/tui.png" alt="blush in a terminal: a finished turn with tool calls, an inline diff, and the prompt box" width="100%">
+</p>
 
 ## Why blush?
 
