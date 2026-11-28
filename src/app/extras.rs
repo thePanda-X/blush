@@ -1665,6 +1665,10 @@ Stop it with `blush web down`.")));
         app.on_event(key(KeyCode::Enter, KeyModifiers::NONE)).await;
         // Multi-select: Enter with nothing checked submits nothing.
         app.on_event(key(KeyCode::Enter, KeyModifiers::NONE)).await;
+        // Then the review step, and Enter sends.
+        assert!(app.question.as_ref().unwrap().reviewing());
+        assert!(rx.try_recv().is_err());
+        app.on_event(key(KeyCode::Enter, KeyModifiers::NONE)).await;
         assert!(app.question.is_none());
         assert_eq!(reply(&mut rx), json!({"action":"accept","content":{"question_0_custom":"Valkey 8"}}));
     }
@@ -1682,6 +1686,7 @@ Stop it with `blush web down`.")));
         app.on_event(key(KeyCode::Char(' '), KeyModifiers::NONE)).await;
         typ(&mut app, "Docs, with examples").await;
         app.on_event(key(KeyCode::Enter, KeyModifiers::NONE)).await;
+        app.on_event(key(KeyCode::Enter, KeyModifiers::NONE)).await;
         assert_eq!(
             reply(&mut rx),
             json!({"action":"accept","content":{"question_1":["CI"],"question_1_custom":"Docs, with examples"}})
@@ -1691,7 +1696,46 @@ Stop it with `blush web down`.")));
         typ(&mut app, "2").await;
         app.on_event(key(KeyCode::Char(' '), KeyModifiers::NONE)).await;
         app.on_event(key(KeyCode::Enter, KeyModifiers::NONE)).await;
+        app.on_event(key(KeyCode::Enter, KeyModifiers::NONE)).await;
         assert_eq!(reply(&mut rx), json!({"action":"accept","content":{"question_0":"Memcached","question_1":["Lint"]}}));
+    }
+
+    #[tokio::test]
+    async fn ask_user_question_goes_back_to_change_an_answer() {
+        let (mut app, _rx) = app();
+        let mut rx = ask(&mut app);
+        // A wrong pick, then back: the pick is undone and highlighted again.
+        typ(&mut app, "2").await;
+        app.on_event(key(KeyCode::Left, KeyModifiers::NONE)).await;
+        let q = app.question.as_ref().unwrap();
+        assert_eq!((q.idx, q.sel), (0, 1));
+        assert!(q.answers.is_empty());
+        // Pick the right one, check Lint; from the review step, go back once
+        // more and the check is still there.
+        typ(&mut app, "1").await;
+        app.on_event(key(KeyCode::Char(' '), KeyModifiers::NONE)).await;
+        app.on_event(key(KeyCode::Enter, KeyModifiers::NONE)).await;
+        assert!(app.question.as_ref().unwrap().reviewing());
+        app.on_event(key(KeyCode::Left, KeyModifiers::NONE)).await;
+        assert_eq!(app.question.as_ref().unwrap().idx, 1);
+        app.on_event(key(KeyCode::Enter, KeyModifiers::NONE)).await;
+        // A typed Other answer comes back as text to edit.
+        app.on_event(key(KeyCode::Left, KeyModifiers::NONE)).await;
+        app.on_event(key(KeyCode::Left, KeyModifiers::NONE)).await;
+        typ(&mut app, "Valkey").await;
+        app.on_event(key(KeyCode::Enter, KeyModifiers::NONE)).await;
+        app.on_event(key(KeyCode::Left, KeyModifiers::NONE)).await;
+        let q = app.question.as_ref().unwrap();
+        assert_eq!((q.idx, q.sel, q.text.as_str()), (0, 2, "Valkey"));
+        typ(&mut app, " 8").await;
+        app.on_event(key(KeyCode::Enter, KeyModifiers::NONE)).await;
+        app.on_event(key(KeyCode::Enter, KeyModifiers::NONE)).await;
+        assert!(rx.try_recv().is_err());
+        app.on_event(key(KeyCode::Enter, KeyModifiers::NONE)).await;
+        assert_eq!(
+            reply(&mut rx),
+            json!({"action":"accept","content":{"question_0_custom":"Valkey 8","question_1":["Lint"]}})
+        );
     }
 
     #[test]

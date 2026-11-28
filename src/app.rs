@@ -266,6 +266,63 @@ pub struct QuestionCard {
     pub answers: Map<String, Value>,
 }
 
+impl QuestionCard {
+    /// Past the last question of a multi-question form: the answers are shown
+    /// for a last look before they're sent.
+    pub fn reviewing(&self) -> bool {
+        self.fields.len() > 1 && self.idx == self.fields.len()
+    }
+
+    /// Back to the previous question, with its answer restored for editing.
+    pub fn back(&mut self) {
+        if self.idx == 0 {
+            return;
+        }
+        self.idx -= 1;
+        let f = &self.fields[self.idx];
+        let ans = self.answers.remove(&f.key);
+        let other = f.other.as_ref().and_then(|k| self.answers.remove(k)).and_then(|v| v.as_str().map(str::to_owned));
+        let opts = f.options().len();
+        self.text = String::new();
+        self.sel = 0;
+        match &f.kind {
+            FieldKind::Single(o) => {
+                if let Some(t) = other {
+                    self.text = t;
+                    self.sel = opts;
+                } else if let Some(i) = ans.as_ref().and_then(|v| v.as_str()).and_then(|v| o.iter().position(|o| o.0 == v)) {
+                    self.sel = i;
+                } else if f.other.is_some() {
+                    // Skipped: back on the (empty) Other row it was skipped from.
+                    self.sel = opts;
+                }
+            }
+            // The checks stay on the field itself.
+            FieldKind::Multi(..) => self.text = other.unwrap_or_default(),
+            FieldKind::Bool => self.sel = usize::from(ans == Some(Value::Bool(false))),
+            FieldKind::Text => self.text = ans.and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default(),
+        }
+    }
+
+    /// One line per answer for the review step; `None` when skipped.
+    pub fn summary(&self, f: &Field) -> Option<String> {
+        let title = |v: &Value| {
+            let v = v.as_str().unwrap_or_default();
+            f.options().iter().find(|o| o.0 == v).map_or(v, |o| o.1.as_str()).to_string()
+        };
+        let mut parts: Vec<String> = match self.answers.get(&f.key) {
+            Some(Value::Array(a)) => a.iter().map(title).collect(),
+            Some(Value::Bool(b)) => vec![if *b { "Yes" } else { "No" }.to_string()],
+            Some(v) => vec![title(v)],
+            None => vec![],
+        };
+        if let Some(t) = f.other.as_ref().and_then(|k| self.answers.get(k)).and_then(|v| v.as_str()) {
+            parts.push(t.to_string());
+        }
+        (!parts.is_empty()).then(|| parts.join(", "))
+    }
+}
+
 pub enum Completion {
     Slash { items: Vec<(String, String, bool)>, sel: usize },
     File { items: Vec<String>, sel: usize, start: usize },
@@ -2377,6 +2434,7 @@ impl App {
                     match q.fields.get(q.idx) {
                         Some(f) if f.other.is_some() => q.sel = f.options().len(),
                         Some(f) if !matches!(f.kind, FieldKind::Text) => return,
+                        None => return,
                         _ => {}
                     }
                     q.text.push_str(&s);
@@ -3320,6 +3378,15 @@ impl App {
 
     fn on_question_key(&mut self, k: KeyEvent) {
         let Some(q) = self.question.as_mut() else { return };
+        if q.reviewing() {
+            match k.code {
+                KeyCode::Enter => self.answer_question("accept"),
+                KeyCode::Left | KeyCode::Backspace => q.back(),
+                KeyCode::Esc => self.answer_question("decline"),
+                _ => {}
+            }
+            return;
+        }
         let Some(field) = q.fields.get(q.idx).cloned() else {
             self.answer_question("accept");
             return;
@@ -3342,6 +3409,7 @@ impl App {
                 self.answer_question("decline");
                 return;
             }
+            KeyCode::Left if q.idx > 0 => q.back(),
             KeyCode::Up | KeyCode::BackTab if n > 0 => q.sel = if q.sel == 0 { n - 1 } else { q.sel - 1 },
             KeyCode::Down | KeyCode::Tab if n > 0 => q.sel = (q.sel + 1) % n,
             KeyCode::Backspace if on_other || matches!(field.kind, FieldKind::Text) => {
@@ -3411,7 +3479,8 @@ impl App {
             }
             _ => {}
         }
-        if self.question.as_ref().is_some_and(|q| q.idx >= q.fields.len()) {
+        // A lone question is sent at once; several get a review step first.
+        if self.question.as_ref().is_some_and(|q| q.idx >= q.fields.len() && !q.reviewing()) {
             self.answer_question("accept");
         }
     }

@@ -880,6 +880,23 @@ fn card_lines(app: &App, th: &Theme, w: usize) -> Vec<Line<'static>> {
         return out;
     }
     if let Some(q) = &app.question {
+        if q.reviewing() {
+            out.push(Line::from(vec![
+                Span::styled(format!("{DIAMOND} "), th.accent()),
+                Span::styled("Review your answers", Style::default().fg(th.accent).add_modifier(Modifier::BOLD)),
+            ]));
+            out.push(Line::default());
+            for (i, f) in q.fields.iter().enumerate() {
+                let name = if !f.title.is_empty() { f.title.clone() } else { format!("Question {}", i + 1) };
+                let mut spans = vec![Span::raw("  "), Span::styled(format!("{}: ", sanitize(&name)), th.muted())];
+                match q.summary(f) {
+                    Some(a) => spans.push(Span::styled(truncate(&sanitize(&a), w.saturating_sub(name.len() + 4)), th.bold())),
+                    None => spans.push(Span::styled("skipped", th.dim())),
+                }
+                out.push(Line::from(spans));
+            }
+            return out;
+        }
         let Some(field) = q.fields.get(q.idx) else { return out };
         let header = if !field.title.is_empty() { field.title.clone() } else { "Question".to_string() };
         let mut h = vec![
@@ -1157,9 +1174,14 @@ fn draw_footer(f: &mut Frame, app: &App, th: &Theme, r: Rect, layout: &mut Layou
         vec![("↑ / Enter", "older match"), ("↓", "newer match"), ("Esc", "close")]
     } else if !app.permissions.is_empty() {
         vec![("↑↓", "select"), ("Enter", "confirm"), ("1-9", "pick"), ("Esc", "deny"), ("Ctrl+C", "stop turn")]
+    } else if app.question.as_ref().is_some_and(|q| q.reviewing()) {
+        vec![("Enter", "submit"), ("←", "change answers"), ("Esc", "dismiss")]
     } else if let Some(q) = &app.question {
         let field = q.fields.get(q.idx);
         let mut v = vec![("↑↓", "select")];
+        if q.idx > 0 {
+            v.push(("←", "back"));
+        }
         if field.is_some_and(|f| matches!(f.kind, FieldKind::Multi(..))) {
             v.push(("Space", "toggle"));
         }
