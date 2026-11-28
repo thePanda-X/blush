@@ -16,6 +16,9 @@ Grok Build's look and feel, with Claude Code doing the work underneath, connecte
 
 </div>
 
+> **Note:** I built blush for my own day-to-day use, so it follows my needs and habits, and things
+> may change without warning. You're still welcome to try it, fork it, or borrow ideas from it.
+
 ```
 ~/projects/app                                                          31.0K / 1.0M
 
@@ -152,6 +155,16 @@ blush web down     # stop it, along with any sessions it opened
 ```
 
 `/web`, `/web up`, and `/web down` do the same from inside the TUI.
+
+<p align="center">
+  <img src="docs/images/web-desktop.png" alt="blush web on a desktop browser: a finished turn with a plan, an inline diff, and a highlighted code block" width="100%">
+</p>
+
+<p align="center">
+  <img src="docs/images/web-phone-turn.png" alt="blush web on a phone: a finished turn" width="32%">
+  &nbsp;
+  <img src="docs/images/web-phone-permission.png" alt="blush web on a phone: a permission request with Allow, Always allow, and Reject" width="32%">
+</p>
 
 - **Attach to running sessions.** While the server is up, every blush TUI shares its session.
   Pick one under **Live** to watch it stream and to send prompts, stop a turn, answer
