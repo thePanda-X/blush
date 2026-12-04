@@ -102,22 +102,32 @@ pub async fn run_headless(mut config: Config, cwd: PathBuf, kind: SessionKind, i
     app.web_hosted = true;
     spawn_bridge(tx.clone(), id, "web", true);
     app.start_agent();
-    let mut ticker = tokio::time::interval(Duration::from_millis(100));
-    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    // Sync after changes, batched to at most one sync every 100ms; check the
+    // git branch every 2s. Nothing wakes the loop otherwise.
+    let mut next_sync = tokio::time::Instant::now();
+    let mut next_git = next_sync + Duration::from_secs(2);
     loop {
+        let wake = if app.web_dirty { next_sync.min(next_git) } else { next_git };
         tokio::select! {
             Some(msg) = rx.recv() => {
                 app.on_msg(msg).await;
                 while let Ok(m) = rx.try_recv() {
                     app.on_msg(m).await;
                 }
+                app.web_dirty = true;
             }
-            _ = ticker.tick() => {
-                app.tick = app.tick.wrapping_add(2);
-                if app.tick % 40 == 0 {
+            _ = tokio::time::sleep_until(wake) => {
+                let now = tokio::time::Instant::now();
+                if now >= next_git {
+                    next_git = now + Duration::from_secs(2);
                     app.git_label = crate::ui::git_label(&app.cwd);
+                    app.web_dirty = true;
                 }
-                app.web_sync();
+                if app.web_dirty && now >= next_sync {
+                    app.web_dirty = false;
+                    next_sync = now + Duration::from_millis(100);
+                    app.web_sync();
+                }
             }
         }
         if app.should_quit {

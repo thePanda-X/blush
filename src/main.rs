@@ -14,6 +14,7 @@ mod model;
 mod narrator;
 mod notify;
 mod peek;
+mod perf_bench;
 mod shell;
 mod text;
 mod theme;
@@ -25,7 +26,7 @@ mod web;
 
 use std::io::{self, Write};
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use clap::Parser;
@@ -36,7 +37,7 @@ use crossterm::event::{
 };
 use crossterm::terminal::{self, EnterAlternateScreen, LeaveAlternateScreen, SetTitle};
 use crossterm::{cursor, execute};
-use futures::{FutureExt, StreamExt};
+use futures::StreamExt;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use tokio::sync::mpsc;
@@ -304,14 +305,17 @@ async fn run_tui(
     }
 
     let mut events = EventStream::new();
-    let mut ticker = tokio::time::interval(Duration::from_millis(anim::TICK_MS));
-    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let started = Instant::now();
+    let mut timers = Timers::new(started);
     let mut last_title = String::new();
 
     // Run the loop in a block so that an I/O error from drawing still falls
     // through to the agent shutdown and terminal restore below.
     let result: Result<()> = async {
         loop {
+            // Animations take their phase from the clock, so they run at the
+            // same speed however often frames are drawn.
+            app.tick = started.elapsed().as_millis() as u64 / anim::TICK_MS;
             if app.take_force_redraw() {
                 term.clear()?;
             }
@@ -328,6 +332,7 @@ async fn run_tui(
                     let _ = execute!(io::stdout(), SetTitle(&last_title));
                 }
             }
+            let wake = timers.wake_at(&app, started, Instant::now());
             tokio::select! {
                 ev = events.next() => {
                     match ev {
@@ -336,10 +341,19 @@ async fn run_tui(
                             // paste arrives as a flood of key presses, which the
                             // app turns back into one paste.
                             let mut batch = vec![ev];
-                            while let Some(Some(Ok(more))) = events.next().now_or_never() {
-                                batch.push(more);
+                            // Not `events.next().now_or_never()`: that polls the
+                            // stream with a no-op waker, and when nothing is
+                            // waiting crossterm parks its wake-up thread on that
+                            // waker, so the next key wouldn't wake this loop
+                            // until some timer did.
+                            while crossterm::event::poll(Duration::ZERO).unwrap_or(false) {
+                                match crossterm::event::read() {
+                                    Ok(more) => batch.push(more),
+                                    Err(_) => break,
+                                }
                             }
                             app.on_events(batch).await;
+                            app.web_dirty = true;
                         }
                         Some(Err(_)) | None => break,
                     }
@@ -349,23 +363,35 @@ async fn run_tui(
                     while let Ok(m) = rx.try_recv() {
                         app.on_msg(m).await;
                     }
+                    app.web_dirty = true;
                 }
-                _ = ticker.tick() => {
-                    app.tick = app.tick.wrapping_add(1);
-                    app.web_sync();
-                    if app.tick % (60_000 / anim::TICK_MS) == 0 {
-                        // Once a minute: keep the subscription meter fresh while idle.
+                _ = tokio::time::sleep_until(wake.into()) => {
+                    let now = Instant::now();
+                    app.tick = now.duration_since(started).as_millis() as u64 / anim::TICK_MS;
+                    timers.next_frame = now + FRAME;
+                    if app.web.is_some() && app.web_dirty && now >= timers.next_web {
+                        // Batched: at most every WEB_EVERY, and only after a change.
+                        app.web_dirty = false;
+                        timers.next_web = now + WEB_EVERY;
+                        app.web_sync();
+                    }
+                    if now >= timers.next_usage {
+                        // Keep the subscription meter fresh while idle.
+                        timers.next_usage = now + USAGE_EVERY;
                         app.maybe_refresh_usage();
                     }
-                    if app.tick % (2_000 / anim::TICK_MS) == 0 {
-                        // Every 2s: pick up branch switches for the header.
+                    if now >= timers.next_git {
+                        // Pick up branch switches for the header.
+                        timers.next_git = now + GIT_EVERY;
                         let label = crate::ui::git_label(&app.cwd);
                         if label != app.git_label {
                             app.git_label = label;
                             app.dirty = true;
                         }
+                        // A periodic sync too, as a backstop for changes that
+                        // didn't come through an event or message.
+                        app.web_dirty = true;
                     }
-                    let toast_live = app.toast.as_ref().is_some_and(|(_, t)| t.elapsed() < Duration::from_millis(2700));
                     // Every 6s: the subscription meter alternates 5h / weekly.
                     let meter_flip = !app.limits.is_empty() && crate::ui::meter_fading(app.tick);
                     if app.reveal_stream() {
@@ -374,7 +400,7 @@ async fn run_tui(
                     if app.poll_bg_view() {
                         app.dirty = true;
                     }
-                    if app.animating() || toast_live || meter_flip || app.poll_narrator() {
+                    if app.wants_frames() || meter_flip || app.poll_narrator() {
                         app.dirty = true;
                     }
                 }
@@ -418,4 +444,52 @@ async fn run_tui(
         let _ = writeln!(io::stdout(), "Resume this session with: blush --resume {id}");
     }
     result
+}
+
+/// One animation frame (~30 fps), while something moves.
+const FRAME: Duration = Duration::from_millis(anim::TICK_MS);
+/// How often a voice or the task viewer is polled while one is open.
+const POLL_EVERY: Duration = Duration::from_millis(100);
+/// Web sync: changes are batched into at most one sync this often.
+const WEB_EVERY: Duration = Duration::from_millis(100);
+const GIT_EVERY: Duration = Duration::from_secs(2);
+const USAGE_EVERY: Duration = Duration::from_secs(60);
+
+/// The main loop's timers. Instead of ticking at frame rate all the time,
+/// the loop sleeps until the earliest one that matters right now, so an
+/// idle blush wakes a couple of times a second rather than thirty.
+struct Timers {
+    next_frame: Instant,
+    next_web: Instant,
+    next_git: Instant,
+    next_usage: Instant,
+}
+
+impl Timers {
+    fn new(now: Instant) -> Timers {
+        Timers { next_frame: now, next_web: now, next_git: now + GIT_EVERY, next_usage: now + USAGE_EVERY }
+    }
+
+    fn wake_at(&self, app: &App, started: Instant, now: Instant) -> Instant {
+        let mut wake = self.next_git.min(self.next_usage);
+        if app.web.is_some() && app.web_dirty {
+            wake = wake.min(self.next_web);
+        }
+        if app.wants_frames() {
+            wake = wake.min(self.next_frame);
+        } else if app.wants_polls() {
+            // From the last tick (not from now), so a stream of input events
+            // can't keep pushing the poll back.
+            wake = wake.min(self.next_frame - FRAME + POLL_EVERY);
+        }
+        if app.config.features.sub_meter && crate::usage::meter_windows(&app.limits).len() > 1 {
+            // On the same tick-rounded clock the meter draws from.
+            let ms = anim::tick_ms(now.duration_since(started).as_millis() as u64 / anim::TICK_MS);
+            wake = wake.min(match crate::ui::meter_next_fade(ms) {
+                0 => self.next_frame,
+                d => now + Duration::from_millis(d),
+            });
+        }
+        wake.max(now)
+    }
 }

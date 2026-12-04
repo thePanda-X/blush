@@ -1,13 +1,15 @@
 //! Markdown → ratatui lines, with syntect highlighting for fenced code.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::sync::OnceLock;
 
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use syntect::easy::HighlightLines;
-use syntect::highlighting::{Theme as SynTheme, ThemeSet};
-use syntect::parsing::SyntaxSet;
+use syntect::highlighting::{HighlightIterator, HighlightState, Highlighter, Theme as SynTheme, ThemeSet};
+use syntect::parsing::{ParseState, ScopeStack, SyntaxReference, SyntaxSet};
 
 use crate::text::{hard_wrap, pad_line, sanitize, wrap_spans, width};
 use crate::theme::Theme;
@@ -27,67 +29,206 @@ fn syn_theme(name: &str) -> &'static SynTheme {
     ts.themes.get(name).unwrap_or_else(|| ts.themes.values().next().unwrap())
 }
 
-/// Warm the syntax caches off the UI thread.
+#[cfg(test)]
+pub fn preload_now() {
+    warm();
+}
+
+#[cfg(test)]
+pub fn render_streaming(cp: &mut Option<Checkpoint>, md: &str, width: usize, theme: &Theme) -> Vec<Line<'static>> {
+    render_incremental(md, width, theme, cp)
+}
+
+/// Warm the syntax caches off the UI thread, including the (lazily
+/// compiled) patterns of common languages, so the first code block Claude
+/// writes doesn't stall a frame.
 pub fn preload() {
-    std::thread::spawn(|| {
-        let _ = syntaxes();
-        let _ = themes();
-    });
+    std::thread::spawn(warm);
+}
+
+fn warm() {
+    let ss = syntaxes();
+    let _ = themes();
+    let sample = "fn f(x: i32) -> bool { let s = \"a\"; /* c */ x > 1 } // done
+";
+    for ext in ["rs", "js", "py", "sh", "json", "ts", "go", "c", "cpp", "java", "html", "css", "md", "yaml", "ini", "diff"] {
+        if let Some(syntax) = ss.find_syntax_by_extension(ext) {
+            let mut parse = ParseState::new(syntax);
+            for _ in 0..2 {
+                let _ = parse.parse_line(sample, ss);
+            }
+        }
+    }
+}
+
+type Highlighted = Vec<Vec<Span<'static>>>;
+
+/// Lines of highlighted code kept per cache generation before it rotates.
+const HL_GENERATION_LINES: usize = 12_000;
+
+/// Memo of highlighted code, keyed by (code, language, theme). Two
+/// generations: a hit in the old one is promoted, and when the current one
+/// fills up the old one is dropped, so blocks still on screen stay cached.
+#[derive(Default)]
+struct HlCache {
+    cur: HashMap<u64, Highlighted>,
+    old: HashMap<u64, Highlighted>,
+    cur_lines: usize,
+    /// A code block that is still streaming in: the parser state after its
+    /// last complete line, so the next frame only highlights what's new.
+    stream: Option<StreamHl>,
+}
+
+struct StreamHl {
+    lang: String,
+    theme: &'static str,
+    /// The complete lines highlighted so far (each ending in `\n`).
+    done: String,
+    lines: Highlighted,
+    parse: ParseState,
+    state: HighlightState,
+    /// Memo key of the last result built from this state; replaced (not
+    /// accumulated) as the block grows.
+    last_key: Option<u64>,
+}
+
+impl HlCache {
+    fn get(&mut self, key: u64) -> Option<Highlighted> {
+        if let Some(v) = self.cur.get(&key) {
+            return Some(v.clone());
+        }
+        let v = self.old.remove(&key)?;
+        self.insert(key, v.clone());
+        Some(v)
+    }
+
+    fn insert(&mut self, key: u64, v: Highlighted) {
+        self.cur_lines += v.len();
+        self.cur.insert(key, v);
+        if self.cur_lines > HL_GENERATION_LINES {
+            self.old = std::mem::take(&mut self.cur);
+            self.cur_lines = 0;
+        }
+    }
+
+    fn remove(&mut self, key: u64) {
+        if let Some(v) = self.cur.remove(&key) {
+            self.cur_lines = self.cur_lines.saturating_sub(v.len());
+        }
+        self.old.remove(&key);
+    }
+}
+
+thread_local! {
+    static HL_CACHE: RefCell<HlCache> = RefCell::new(HlCache::default());
+}
+
+fn find_syntax<'a>(ss: &'a SyntaxSet, lang: &str) -> Option<&'a SyntaxReference> {
+    if lang.is_empty() {
+        return None;
+    }
+    ss.find_syntax_by_token(lang).or_else(|| ss.find_syntax_by_extension(lang)).or_else(|| match lang {
+        "ts" | "tsx" | "typescript" | "jsx" => ss.find_syntax_by_extension("js"),
+        "sh" | "bash" | "zsh" | "shell" | "console" => ss.find_syntax_by_extension("sh"),
+        "toml" | "ini" => ss.find_syntax_by_extension("ini"),
+        "ps1" | "powershell" => ss.find_syntax_by_extension("sh"),
+        _ => None,
+    })
+}
+
+/// Highlight one line, advancing the parser and highlighter state.
+fn highlight_line(
+    line: &str,
+    parse: &mut ParseState,
+    state: &mut HighlightState,
+    hl: &Highlighter,
+    ss: &SyntaxSet,
+    theme: &Theme,
+) -> Vec<Span<'static>> {
+    let Ok(ops) = parse.parse_line(line, ss) else {
+        return vec![Span::styled(sanitize(line.trim_end_matches('\n')), Style::default().fg(theme.text_secondary))];
+    };
+    HighlightIterator::new(state, &ops, line, hl)
+        .filter_map(|(st, t)| {
+            let t = sanitize(t.trim_end_matches('\n'));
+            if t.is_empty() {
+                return None;
+            }
+            let mut style = Style::default().fg(Color::Rgb(st.foreground.r, st.foreground.g, st.foreground.b));
+            if st.font_style.contains(syntect::highlighting::FontStyle::BOLD) {
+                style = style.add_modifier(Modifier::BOLD);
+            }
+            if st.font_style.contains(syntect::highlighting::FontStyle::ITALIC) {
+                style = style.add_modifier(Modifier::ITALIC);
+            }
+            Some(Span::styled(t, style))
+        })
+        .collect()
 }
 
 /// Highlight `code` (one entry per line) for the language `lang` (name or extension).
+///
+/// Results are memoized, and a block that grows between calls (streaming)
+/// resumes from where the last call stopped instead of starting over.
 pub fn highlight(code: &str, lang: &str, theme: &Theme) -> Vec<Vec<Span<'static>>> {
     let ss = syntaxes();
     let lang = lang.trim().split(|c: char| c.is_whitespace() || c == ',').next().unwrap_or("");
-    let syntax = (!lang.is_empty())
-        .then(|| {
-            ss.find_syntax_by_token(lang)
-                .or_else(|| ss.find_syntax_by_extension(lang))
-                .or_else(|| match lang {
-                    "ts" | "tsx" | "typescript" | "jsx" => ss.find_syntax_by_extension("js"),
-                    "sh" | "bash" | "zsh" | "shell" | "console" => ss.find_syntax_by_extension("sh"),
-                    "toml" | "ini" => ss.find_syntax_by_extension("ini"),
-                    "ps1" | "powershell" => ss.find_syntax_by_extension("sh"),
-                    _ => None,
-                })
-        })
-        .flatten();
     let plain = |l: &str| vec![Span::styled(sanitize(l), Style::default().fg(theme.text_secondary))];
-    let Some(syntax) = syntax else {
+    let Some(syntax) = find_syntax(ss, lang) else {
         return code.lines().map(plain).collect();
     };
     if matches!(theme.bg, Color::Reset) {
         return code.lines().map(plain).collect();
     }
-    let mut h = HighlightLines::new(syntax, syn_theme(theme.syntax_theme));
-    let mut out = Vec::new();
-    for line in code.split_inclusive('\n') {
-        match h.highlight_line(line, ss) {
-            Ok(ranges) => {
-                let spans = ranges
-                    .into_iter()
-                    .filter_map(|(st, t)| {
-                        let t = sanitize(t.trim_end_matches('\n'));
-                        if t.is_empty() {
-                            return None;
-                        }
-                        let mut style =
-                            Style::default().fg(Color::Rgb(st.foreground.r, st.foreground.g, st.foreground.b));
-                        if st.font_style.contains(syntect::highlighting::FontStyle::BOLD) {
-                            style = style.add_modifier(Modifier::BOLD);
-                        }
-                        if st.font_style.contains(syntect::highlighting::FontStyle::ITALIC) {
-                            style = style.add_modifier(Modifier::ITALIC);
-                        }
-                        Some(Span::styled(t, style))
-                    })
-                    .collect();
-                out.push(spans);
-            }
-            Err(_) => out.push(plain(line.trim_end_matches('\n'))),
+    let key = {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (code, lang, theme.name, theme.syntax_theme).hash(&mut h);
+        h.finish()
+    };
+    HL_CACHE.with_borrow_mut(|cache| {
+        if let Some(v) = cache.get(key) {
+            return v;
         }
-    }
-    out
+        let hl = Highlighter::new(syn_theme(theme.syntax_theme));
+        // Resume a block that has only grown since last time.
+        let resumable =
+            cache.stream.as_ref().is_some_and(|st| st.lang == lang && st.theme == theme.name && code.starts_with(&st.done));
+        let mut st = match if resumable { cache.stream.take() } else { None } {
+            Some(st) => st,
+            None => StreamHl {
+                lang: lang.to_string(),
+                theme: theme.name,
+                done: String::new(),
+                lines: Vec::new(),
+                parse: ParseState::new(syntax),
+                state: HighlightState::new(&hl, ScopeStack::new()),
+                last_key: None,
+            },
+        };
+        let rest = &code[st.done.len()..];
+        let complete = rest.rfind('\n').map_or(0, |i| i + 1);
+        for line in rest[..complete].split_inclusive('\n') {
+            let spans = highlight_line(line, &mut st.parse, &mut st.state, &hl, ss, theme);
+            st.lines.push(spans);
+        }
+        st.done.push_str(&rest[..complete]);
+        let mut out = st.lines.clone();
+        let tail = &rest[complete..];
+        if !tail.is_empty() {
+            // The last line may still grow: highlight it from a copy of the state.
+            let (mut parse, mut state) = (st.parse.clone(), st.state.clone());
+            out.push(highlight_line(tail, &mut parse, &mut state, &hl, ss, theme));
+        }
+        if let Some(prev) = st.last_key.replace(key) {
+            cache.remove(prev);
+        }
+        cache.insert(key, out.clone());
+        // Single lines (diff rows) don't take the slot from a streaming block.
+        if resumable || !st.done.is_empty() {
+            cache.stream = Some(st);
+        }
+        out
+    })
 }
 
 #[derive(Clone)]
@@ -125,6 +266,21 @@ struct Table {
 }
 
 impl<'t> Renderer<'t> {
+    /// Between top-level blocks with nothing carried over: a safe place to
+    /// pick up rendering from.
+    fn at_top_level(&self) -> bool {
+        self.spans.is_empty()
+            && self.style_stack.len() == 1
+            && self.lists.is_empty()
+            && self.list_widths.is_empty()
+            && self.item_prefix.is_none()
+            && self.quote_depth == 0
+            && self.code.is_none()
+            && self.heading.is_none()
+            && self.link.is_none()
+            && self.table.is_none()
+    }
+
     fn style(&self) -> Style {
         *self.style_stack.last().unwrap_or(&Style::default().fg(self.theme.md_text))
     }
@@ -578,6 +734,60 @@ pub fn code_block_rows(lines: &[Line], bg: Color) -> Vec<std::ops::Range<usize>>
 }
 
 pub fn render(md: &str, width: usize, theme: &Theme) -> Vec<Line<'static>> {
+    render_from(md, width, theme, None).expect("a render without a checkpoint always completes").0
+}
+
+/// What [`render_incremental`] keeps between calls: the lines for the
+/// finished top-level blocks of the text seen so far.
+pub struct Checkpoint {
+    width: usize,
+    theme: &'static str,
+    /// The source those lines came from, up to where the next block starts.
+    src: String,
+    lines: Vec<Line<'static>>,
+    pending_blank: bool,
+}
+
+/// [`render`] for text that grows between calls (a streamed reply): only the
+/// blocks after the last finished one are rendered again. Gives exactly what
+/// [`render`] gives for the same text.
+pub fn render_incremental(md: &str, width: usize, theme: &Theme, cp: &mut Option<Checkpoint>) -> Vec<Line<'static>> {
+    let usable = cp.as_ref().is_some_and(|c| c.width == width.max(8) && c.theme == theme.name && md.starts_with(c.src.as_str()));
+    if !usable {
+        *cp = None;
+    }
+    // Link reference definitions can change how earlier text parses.
+    if has_link_definitions(md) {
+        *cp = None;
+        return render(md, width, theme);
+    }
+    match render_from(md, width, theme, cp.as_ref()) {
+        Some((lines, next)) => {
+            if let Some(next) = next {
+                *cp = Some(next);
+            }
+            lines
+        }
+        None => {
+            // The checkpoint didn't line up with this parse: start over.
+            *cp = None;
+            render_incremental(md, width, theme, cp)
+        }
+    }
+}
+
+/// `[label]: url` at the start of a line.
+fn has_link_definitions(md: &str) -> bool {
+    md.lines().any(|l| {
+        let t = l.trim_start_matches(' ');
+        l.len() - t.len() <= 3 && t.starts_with('[') && t.find("]:").is_some_and(|i| i > 1)
+    })
+}
+
+/// Render `md`, picking up from `cp` (whose source is a prefix of `md`).
+/// Returns the lines and, when a later block boundary was seen, a newer
+/// checkpoint. `None` when the parse doesn't agree with `cp`.
+fn render_from(md: &str, width: usize, theme: &Theme, cp: Option<&Checkpoint>) -> Option<(Vec<Line<'static>>, Option<Checkpoint>)> {
     let width = width.max(8);
     let mut opts = Options::empty();
     opts.insert(Options::ENABLE_TABLES);
@@ -599,17 +809,51 @@ pub fn render(md: &str, width: usize, theme: &Theme) -> Vec<Line<'static>> {
         table: None,
         pending_blank: false,
     };
-    for ev in Parser::new_ext(&close_fence(md), opts) {
+    let skip = match cp {
+        Some(c) => {
+            r.out = c.lines.clone();
+            r.pending_blank = c.pending_blank;
+            c.src.len()
+        }
+        None => 0,
+    };
+    let src = close_fence(md);
+    let mut depth = 0usize;
+    // The last top-level block start: (offset, lines before it, pending_blank).
+    let mut boundary: Option<(usize, usize, bool)> = None;
+    for (ev, range) in Parser::new_ext(&src, opts).into_offset_iter() {
+        if range.start < skip {
+            if range.end > skip {
+                // A block straddles the checkpoint: it wasn't finished after all.
+                return None;
+            }
+            continue;
+        }
+        if depth == 0 && matches!(ev, Event::Start(_) | Event::Rule) && range.start > skip && range.start <= md.len() && r.at_top_level() {
+            boundary = Some((range.start, r.out.len(), r.pending_blank));
+        }
+        match &ev {
+            Event::Start(_) => depth += 1,
+            Event::End(_) => depth = depth.checked_sub(1)?,
+            _ => {}
+        }
         r.handle(ev);
     }
     if let Some(t) = r.table.take() {
         r.render_table(t);
     }
     r.flush_paragraph();
+    let next = boundary.map(|(off, n, pending_blank)| Checkpoint {
+        width,
+        theme: theme.name,
+        src: md[..off].to_string(),
+        lines: r.out[..n].to_vec(),
+        pending_blank,
+    });
     while r.out.last().is_some_and(|l| l.spans.iter().all(|s| s.content.trim().is_empty()) && l.spans.iter().all(|s| s.style.bg.is_none())) {
         r.out.pop();
     }
-    r.out
+    Some((r.out, next))
 }
 
 #[cfg(test)]
@@ -691,5 +935,61 @@ mod tests {
         assert!(!text[quote - 1].contains('┃'), "blank before quote is outside it");
         assert!(text.iter().any(|l| l.contains("the docs (https://example.com/x)")));
         assert!(!text.iter().any(|l| l.contains("(https://example.com)")), "autolinks aren't repeated");
+    }
+
+    /// Rendering a growing text incrementally, one step at a time, gives
+    /// exactly what a full render of each prefix gives.
+    #[test]
+    fn incremental_render_matches_full_render() {
+        let docs = [
+            "Intro paragraph\nwith a soft break.\n\n# Heading\n\nSetext heading\n---\n\npara\n- item one\n- item two\n\n  continued item\n\n- third\n\nAfter the list.\n\n1. one\n2. two\n\n10. ten\n\n> quote line\nlazy continuation\n\n> second quote\n\n***\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nText `code` **bold** _em_ ~~gone~~ [link](https://x.y/z).\n",
+            "Here:\n\n```rust\nfn main() {\n    let s = \"```\";\n}\n```\n\nThen indented:\n\n    code line\n    more\n\nand ```inline``` text.\n\n- [ ] todo\n- [x] done\n\n<div>\nhtml block\n</div>\n\nafter html\n\n~~~\ntilde fence\n~~~\n\n- a\n  ```py\n  print(1)\n  ```\n- b\n\nend",
+            "line\n=\n\ntext\n\n#\n\n#not heading\n\n-\n\n* star\n+ plus\n\n2) paren\n\nfinal *open emphasis",
+        ];
+        let th = Theme::blush();
+        for doc in docs {
+            for width in [24usize, 80] {
+                let mut cp = None;
+                let mut n = 0;
+                while n < doc.len() {
+                    n += 1;
+                    while !doc.is_char_boundary(n) {
+                        n += 1;
+                    }
+                    let prefix = &doc[..n];
+                    let inc = render_incremental(prefix, width, &th, &mut cp);
+                    let full = render(prefix, width, &th);
+                    assert_eq!(inc, full, "width {width}, prefix {prefix:?}");
+                }
+                assert!(cp.as_ref().is_some_and(|c| c.src.len() > doc.len() / 2), "checkpoints advance through the text");
+            }
+        }
+        // A checkpoint from different text is dropped, not trusted.
+        let mut cp = None;
+        render_incremental("one\n\ntwo\n\nthree", 40, &th, &mut cp);
+        assert_eq!(render_incremental("uno\n\ndos", 40, &th, &mut cp), render("uno\n\ndos", 40, &th));
+        // Link definitions can reach back: no checkpointing.
+        let doc = "See [x].\n\nMore.\n\n[x]: https://example.com\n";
+        let mut cp = None;
+        for n in 1..=doc.len() {
+            assert_eq!(render_incremental(&doc[..n], 40, &th, &mut cp), render(&doc[..n], 40, &th));
+        }
+    }
+
+    /// Highlighting a growing block resumes from cached state and still
+    /// matches a fresh highlight; a fresh cache gives the same result too.
+    #[test]
+    fn incremental_highlight_matches_fresh() {
+        let th = Theme::blush();
+        let code = "fn main() {\n    let s = \"a\nb\";\n    /* multi\n    line */\n    println!(\"{s}\");\n}";
+        let mut grown = Vec::new();
+        for n in 1..=code.len() {
+            grown.push(highlight(&code[..n], "rust", &th));
+        }
+        HL_CACHE.with_borrow_mut(|c| *c = HlCache::default());
+        for n in 1..=code.len() {
+            HL_CACHE.with_borrow_mut(|c| *c = HlCache::default());
+            assert_eq!(highlight(&code[..n], "rust", &th), grown[n - 1], "prefix {:?}", &code[..n]);
+        }
     }
 }

@@ -492,6 +492,8 @@ pub struct App {
     pub web: Option<crate::web::sync::WebSync>,
     /// A headless session opened from the web: it quits when the hub goes away.
     pub web_hosted: bool,
+    /// Something happened since the last web sync (the next one is due).
+    pub web_dirty: bool,
 }
 
 pub const LOCAL_COMMANDS: &[(&str, &str)] = &[
@@ -635,6 +637,7 @@ impl App {
             last_burst: None,
             web: None,
             web_hosted: false,
+            web_dirty: true,
             config,
         }
     }
@@ -667,6 +670,19 @@ impl App {
             || self.tweens.busy()
             || (self.scroll_shown - self.scroll as f32).abs() > 0.01
             || self.popup.iter().any(|(k, at)| *k != 0 && at.elapsed() < crate::ui::POPUP_FADE)
+    }
+
+    /// Whether the main loop has to keep ticking at frame rate: something on
+    /// screen is moving, a toast is showing, or there's a voice or task
+    /// viewer to poll. When false the loop sleeps until its next timer.
+    pub fn wants_frames(&self) -> bool {
+        self.animating()
+            || self.toast.as_ref().is_some_and(|(_, t)| t.elapsed() < Duration::from_millis(2700))
+    }
+
+    /// Whether something needs polling now and then (not every frame).
+    pub fn wants_polls(&self) -> bool {
+        self.narrating || self.narrator.started() || matches!(self.overlay, Overlay::Tasks(_))
     }
 
     /// Reveal streamed text a little more (once per tick). True when it moved.

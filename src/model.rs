@@ -97,6 +97,20 @@ pub struct Entry {
     /// Fold state at the last draw, and when it last opened (expand animation).
     pub fold_seen: std::cell::Cell<Fold>,
     pub unfolded_at: std::cell::Cell<Option<Instant>>,
+    /// Rendered markdown of the finished blocks of a reply that is still
+    /// growing, so each frame only renders what's new. Dropped at turn end.
+    pub md_checkpoint: std::cell::RefCell<Option<crate::markdown::Checkpoint>>,
+    /// Links and code blocks found in the rendered lines it holds (compared
+    /// by pointer), so drawing doesn't scan them again every frame.
+    pub decor: std::cell::RefCell<Option<(std::rc::Rc<Vec<ratatui::text::Line<'static>>>, std::rc::Rc<Decor>)>>,
+}
+
+/// Where the clickable parts of an entry's rendered lines are.
+#[derive(Default)]
+pub struct Decor {
+    pub links: Vec<crate::links::Hit>,
+    /// Rows of each code block, and its language.
+    pub code: Vec<(std::ops::Range<usize>, String)>,
 }
 
 #[allow(dead_code)]
@@ -128,6 +142,8 @@ impl Entry {
             shown: None,
             fold_seen: std::cell::Cell::new(fold),
             unfolded_at: std::cell::Cell::new(None),
+            md_checkpoint: Default::default(),
+            decor: Default::default(),
         }
     }
 
@@ -604,6 +620,10 @@ impl Transcript {
 
     pub fn push(&mut self, block: Block) -> usize {
         self.close_thoughts();
+        // Text only streams into the last entry: the one before is done growing.
+        if let Some(prev) = self.entries.last_mut().filter(|e| !matches!(e.block, Block::Aside { ended: None, .. })) {
+            prev.md_checkpoint.get_mut().take();
+        }
         let mut e = Entry::new(block);
         if matches!(e.block, Block::Thought { .. }) && self.expand_thinking {
             e.fold = Fold::Expanded;
@@ -691,6 +711,7 @@ impl Transcript {
     pub fn end_turn(&mut self, cancelled: bool) {
         self.close_thoughts();
         for e in self.entries.iter_mut() {
+            e.md_checkpoint.get_mut().take();
             if let Block::Tool(t) = &mut e.block {
                 // blush's own `!` commands run independently of turns.
                 if t.id.starts_with("blush:") {

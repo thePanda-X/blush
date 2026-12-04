@@ -6,7 +6,7 @@
 //! the full uid order only when entries moved or vanished (`order`), and the
 //! session status when it changed (`status`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::OnceLock;
 use std::time::Instant;
@@ -301,10 +301,66 @@ fn hash(s: &str) -> u64 {
     h.finish()
 }
 
+/// A hash of everything [`entry_json`] reads from an entry, without building
+/// the JSON (or the diffs inside it): a cheap way to tell whether it changed.
+fn fingerprint(e: &Entry) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (e.uid, e.time.timestamp_millis()).hash(&mut h);
+    match &e.block {
+        Block::Welcome => 0u8.hash(&mut h),
+        Block::User { text, queued, tag } => (1u8, text, queued, tag).hash(&mut h),
+        Block::Agent { text } => (2u8, text).hash(&mut h),
+        Block::Thought { text, started, ended } => (3u8, text, started, ended).hash(&mut h),
+        Block::Tool(t) => {
+            (4u8, &t.id, &t.title, &t.kind, status(t.status), &t.locations, t.line, t.started, t.ended).hash(&mut h);
+            for c in &t.content {
+                match c {
+                    ToolContent::Text(x) => (0u8, x).hash(&mut h),
+                    ToolContent::Terminal(x) => (1u8, x).hash(&mut h),
+                    ToolContent::Diff { path, old, new } => (2u8, path, old, new).hash(&mut h),
+                }
+            }
+            hash_value(&t.raw_input, &mut h);
+        }
+        Block::Plan(items) => {
+            5u8.hash(&mut h);
+            for i in items {
+                (&i.content, &i.status).hash(&mut h);
+            }
+        }
+        Block::Notice { level: l, text } => (6u8, level(*l), text).hash(&mut h),
+        Block::TurnEnd { reason } => (7u8, reason).hash(&mut h),
+        Block::Aside { question, answer, started, ended, failed } => (8u8, question, answer, started, ended, failed).hash(&mut h),
+    }
+    h.finish()
+}
+
+fn hash_value(v: &Value, h: &mut impl Hasher) {
+    match v {
+        Value::Null => 0u8.hash(h),
+        Value::Bool(b) => (1u8, b).hash(h),
+        Value::Number(n) => (2u8, n.to_string()).hash(h),
+        Value::String(s) => (3u8, s).hash(h),
+        Value::Array(a) => {
+            (4u8, a.len()).hash(h);
+            for x in a {
+                hash_value(x, h);
+            }
+        }
+        Value::Object(o) => {
+            (5u8, o.len()).hash(h);
+            for (k, x) in o {
+                k.hash(h);
+                hash_value(x, h);
+            }
+        }
+    }
+}
+
 /// One host's link to the hub, and what the hub has already been sent.
 pub struct WebSync {
     pub out: mpsc::UnboundedSender<String>,
-    /// uid -> (rev, hash of the JSON sent)
+    /// uid -> (rev, fingerprint) of what was sent
     sent: HashMap<u64, (u64, u64)>,
     order: Vec<u64>,
     status: u64,
@@ -328,26 +384,25 @@ impl WebSync {
         if self.fresh {
             self.fresh = false;
             let all: Vec<Value> = entries.iter().map(entry_json).collect();
-            self.sent = entries
-                .iter()
-                .zip(&all)
-                .map(|(e, j)| (e.uid, (e.rev, hash(&j.to_string()))))
-                .collect();
+            self.sent = entries.iter().map(|e| (e.uid, (e.rev, fingerprint(e)))).collect();
             self.order = entries.iter().map(|e| e.uid).collect();
             self.status = hash(&status_s);
             return self.send(json!({"t": "snapshot", "status": status, "entries": all}));
         }
 
-        let order: Vec<u64> = entries.iter().map(|e| e.uid).collect();
-        let appended_only = order.len() >= self.order.len() && order[..self.order.len()] == self.order[..];
+        let appended_only =
+            entries.len() >= self.order.len() && entries.iter().zip(&self.order).all(|(e, uid)| e.uid == *uid);
         if !appended_only {
-            self.sent.retain(|uid, _| order.contains(uid));
+            let order: Vec<u64> = entries.iter().map(|e| e.uid).collect();
+            let live: HashSet<u64> = order.iter().copied().collect();
+            self.sent.retain(|uid, _| live.contains(uid));
             if !self.send(json!({"t": "order", "uids": order})) {
                 return false;
             }
         }
         // Entries whose rev moved, plus a content check on the live tail in
-        // case something changed without bumping rev.
+        // case something changed without bumping rev. Only entries whose
+        // content actually changed are rebuilt and sent.
         let tail_from = entries.len().saturating_sub(3);
         let mut changed = Vec::new();
         for (i, e) in entries.iter().enumerate() {
@@ -356,16 +411,16 @@ impl WebSync {
             if prev.is_some_and(|(rev, _)| rev == e.rev) && !recheck {
                 continue;
             }
-            let j = entry_json(e);
-            let h = hash(&j.to_string());
-            if prev.is_some_and(|(_, ph)| ph == h) {
-                self.sent.insert(e.uid, (e.rev, h));
+            let fp = fingerprint(e);
+            self.sent.insert(e.uid, (e.rev, fp));
+            if prev.is_some_and(|(_, pf)| pf == fp) {
                 continue;
             }
-            self.sent.insert(e.uid, (e.rev, h));
-            changed.push(j);
+            changed.push(entry_json(e));
         }
-        self.order = order;
+        if !appended_only || self.order.len() != entries.len() {
+            self.order = entries.iter().map(|e| e.uid).collect();
+        }
         if !changed.is_empty() && !self.send(json!({"t": "upsert", "entries": changed})) {
             return false;
         }

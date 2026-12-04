@@ -11,6 +11,11 @@ pub struct Narrator {
 }
 
 impl Narrator {
+    /// A voice process was started and hasn't been seen to finish yet.
+    pub fn started(&self) -> bool {
+        self.child.is_some()
+    }
+
     pub fn speaking(&mut self) -> bool {
         match &mut self.child {
             Some(c) => match c.try_wait() {

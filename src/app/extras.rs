@@ -1275,6 +1275,37 @@ Stop it with `blush web down`.")));
         }
     }
 
+    /// Ad-hoc timing for drawing and syncing a long session:
+    /// `cargo test --release perf_long_session -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore]
+    async fn perf_long_session() {
+        let (mut app, _rx) = app();
+        let reply = crate::perf_bench::sample_reply(2);
+        for i in 0..1000 {
+            app.transcript.push(Block::User { text: format!("prompt {i}"), queued: false, tag: None });
+            app.transcript.push(Block::Agent { text: reply.clone() });
+            app.transcript.push(Block::Notice { level: crate::model::Level::Info, text: format!("note {i}") });
+        }
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 50)).unwrap();
+        let t = Instant::now();
+        term.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+        println!("{} entries: first draw {:.2} ms", app.transcript.entries.len(), t.elapsed().as_secs_f64() * 1e3);
+        let t = Instant::now();
+        for _ in 0..100 {
+            term.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+        }
+        println!("warm draw: {:.3} ms/frame", t.elapsed().as_secs_f64() * 1e3 / 100.0);
+        let (tx, mut out) = tokio::sync::mpsc::unbounded_channel::<String>();
+        app.on_web_link(Some(tx));
+        while out.try_recv().is_ok() {}
+        let t = Instant::now();
+        for _ in 0..100 {
+            app.web_sync();
+        }
+        println!("idle web sync: {:.3} ms", t.elapsed().as_secs_f64() * 1e3 / 100.0);
+    }
+
     #[tokio::test]
     async fn web_sync_sends_snapshot_then_diffs() {
         let (mut app, _rx) = app();

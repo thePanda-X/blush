@@ -71,10 +71,10 @@ pub fn render(entry: &Entry, ctx: &Ctx) -> Rendered {
             Rendered { lines, band: false, header_rows: 0 }
         }
         Block::Agent { text } => {
-            let lines = markdown::render(entry.visible(text), w.saturating_sub(10), th);
+            let lines = markdown::render_incremental(entry.visible(text), w.saturating_sub(10), th, &mut entry.md_checkpoint.borrow_mut());
             Rendered { lines, band: false, header_rows: 0 }
         }
-        Block::Aside { question, answer, started, ended, failed } => aside(question, answer, *started, *ended, *failed, ctx),
+        Block::Aside { question, answer, started, ended, failed } => aside(entry, question, answer, *started, *ended, *failed, ctx),
         Block::Thought { text, started, ended } => {
             let mut header = vec![bullet(th, ctx.tick, ended.is_none(), false, th.accent_thinking, entry.settling())];
             match ended {
@@ -137,6 +137,7 @@ pub fn render(entry: &Entry, ctx: &Ctx) -> Rendered {
 
 /// A `/btw` side question and its answer, set apart from the main thread.
 fn aside(
+    entry: &Entry,
     question: &str,
     answer: &str,
     started: std::time::Instant,
@@ -160,7 +161,13 @@ fn aside(
         let body = if failed {
             wrap_spans(vec![Span::styled(sanitize(answer.trim()), Style::default().fg(th.error))], w.saturating_sub(2), vec![], vec![])
         } else {
-            markdown::render(answer.trim(), w.saturating_sub(12), th)
+            let mut cp = entry.md_checkpoint.borrow_mut();
+            let lines = markdown::render_incremental(answer.trim(), w.saturating_sub(12), th, &mut cp);
+            if ended.is_some() {
+                // Finished: nothing more will stream in.
+                *cp = None;
+            }
+            lines
         };
         let rail = Style::default().fg(blend(th.bg, th.info, 0.6));
         for mut l in body {

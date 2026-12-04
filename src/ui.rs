@@ -33,6 +33,17 @@ pub fn meter_fading(tick: u64) -> bool {
     meter_alpha(tick) < 1.0
 }
 
+/// Milliseconds from `ms` (since startup) until the footer meter's next
+/// crossfade begins; 0 while one is under way.
+pub fn meter_next_fade(ms: u64) -> u64 {
+    let p = ms % METER_PERIOD_MS;
+    if !(METER_FADE_MS..METER_PERIOD_MS - METER_FADE_MS).contains(&p) {
+        0
+    } else {
+        METER_PERIOD_MS - METER_FADE_MS - p
+    }
+}
+
 fn meter_alpha(tick: u64) -> f32 {
     let p = tick_ms(tick) % METER_PERIOD_MS;
     let edge = p.min(METER_PERIOD_MS - p);
@@ -363,8 +374,8 @@ fn draw_scrollback(f: &mut Frame, app: &mut App, th: &Theme, r: Rect, layout: &m
     let ts_minimal = app.config.ui.timestamps_minimal;
     let tick = app.tick;
 
-    // Gather (entry index, gap_before, lines, band, header_rows, kind)
-    let mut items: Vec<(usize, usize, Rc<Vec<Line<'static>>>, bool, usize, ItemKind)> = Vec::new();
+    // Gather (entry index, gap_before, lines, band, header_rows, kind, rows shown)
+    let mut items: Vec<(usize, usize, Rc<Vec<Line<'static>>>, bool, usize, ItemKind, usize)> = Vec::new();
     let mut prev: Option<&Block> = None;
     let mut total = 0usize;
     let groups = if app.config.ui.compact { app.transcript.groups() } else { vec![] };
@@ -388,7 +399,7 @@ fn draw_scrollback(f: &mut Frame, app: &mut App, th: &Theme, r: Rect, layout: &m
             let lines = Rc::new(vec![blocks::group_summary(&members, &ctx, open)]);
             let gap = if prev.is_none() { 0 } else { 1 };
             total += gap + 1;
-            items.push((i, gap, lines, false, 1, if open { ItemKind::GroupHeader } else { ItemKind::Group }));
+            items.push((i, gap, lines, false, 1, if open { ItemKind::GroupHeader } else { ItemKind::Group }, 1));
             prev = Some(&e.block);
             if !open {
                 skip_until = end;
@@ -396,11 +407,11 @@ fn draw_scrollback(f: &mut Frame, app: &mut App, th: &Theme, r: Rect, layout: &m
             }
             first_in_open_group = true;
         }
-        let (mut lines, band, hdr) = entry_lines(e, content_w, th, tick, show_ts, ts_minimal);
+        let (lines, band, hdr) = entry_lines(e, content_w, th, tick, show_ts, ts_minimal);
         if lines.is_empty() {
             continue;
         }
-        lines = unroll(e, lines, hdr);
+        let shown = unroll(e, lines.len(), hdr);
         let gap = match prev {
             None => 0,
             _ if first_in_open_group => 0,
@@ -408,8 +419,8 @@ fn draw_scrollback(f: &mut Frame, app: &mut App, th: &Theme, r: Rect, layout: &m
             Some(p) if compact(p) && compact(&e.block) => 1,
             _ => 1,
         };
-        total += gap + lines.len();
-        items.push((i, gap, lines, band, hdr, ItemKind::Entry));
+        total += gap + shown;
+        items.push((i, gap, lines, band, hdr, ItemKind::Entry, shown));
         prev = Some(&e.block);
     }
     let view_h = r.height as usize;
@@ -431,21 +442,21 @@ fn draw_scrollback(f: &mut Frame, app: &mut App, th: &Theme, r: Rect, layout: &m
         app.ensure_selected_visible = false;
         if let Some(sel) = app.selected {
             let mut y = 0usize;
-            for (i, gap, lines, _, _, kind) in &items {
+            for (i, gap, _, _, _, kind, shown) in &items {
                 y += gap;
                 if *i == sel && *kind != ItemKind::GroupHeader {
                     let top = total.saturating_sub(view_h + app.scroll);
                     let bottom = top + view_h;
-                    let (s, e) = (y, y + lines.len());
+                    let (s, e) = (y, y + shown);
                     if s < top {
                         app.scroll = total.saturating_sub(view_h + s);
                     } else if e > bottom {
-                        let new_top = if lines.len() > view_h { s } else { e - view_h };
+                        let new_top = if *shown > view_h { s } else { e - view_h };
                         app.scroll = total.saturating_sub(view_h + new_top);
                     }
                     break;
                 }
-                y += lines.len();
+                y += shown;
             }
         }
     }
@@ -470,10 +481,10 @@ fn draw_scrollback(f: &mut Frame, app: &mut App, th: &Theme, r: Rect, layout: &m
     let x0 = r.x;
     let cx = r.x + 2;
     let mut y = 0usize;
-    for (idx, gap, lines, band, hdr, kind) in &items {
+    for (idx, gap, lines, band, hdr, kind, shown) in &items {
         y += gap;
         let start = y;
-        let end = y + lines.len();
+        let end = y + shown;
         y = end;
         if end <= top || start >= top + view_h {
             continue;
@@ -503,18 +514,14 @@ fn draw_scrollback(f: &mut Frame, app: &mut App, th: &Theme, r: Rect, layout: &m
             continue;
         }
         layout.entry_rows.push((sy0, sy1, *idx, *hdr, first_vis - start));
-        let md = entry.markdown();
         // A selected code block takes the selection bar from its response.
         let code_sel = app.selected_code_block().filter(|_| app.selected == Some(*idx));
-        let code_rows = match md {
-            Some(_) => crate::markdown::code_block_rows(lines, th.bg_raised),
-            None => Vec::new(),
-        };
-        for (li, x0, x1, url) in crate::links::scan(lines, md) {
+        let decor = decor_for(entry, lines, th);
+        for (li, x0, x1, url) in &decor.links {
             let row = start + li;
-            if row >= first_vis && row < last_vis && x0 < content_w {
+            if row >= first_vis && row < last_vis && *x0 < content_w {
                 let sy = r.y + (row - top) as u16;
-                layout.links.push((sy, cx + x0, cx + x1.min(content_w), url));
+                layout.links.push((sy, cx + x0, cx + (*x1).min(content_w), url.clone()));
             }
         }
         for row in first_vis..last_vis {
@@ -532,8 +539,8 @@ fn draw_scrollback(f: &mut Frame, app: &mut App, th: &Theme, r: Rect, layout: &m
                 buf.set_string(x0, sy, g, st);
             }
         }
-        if let Some(md) = md {
-            for (k, (rows, (lang, _))) in code_rows.iter().zip(crate::markdown::code_blocks(md)).enumerate() {
+        {
+            for (k, (rows, lang)) in decor.code.iter().enumerate() {
                 let (r0, r1) = ((start + rows.start).max(first_vis), (start + rows.end).min(last_vis));
                 if r0 >= r1 {
                     continue;
@@ -570,7 +577,7 @@ fn draw_scrollback(f: &mut Frame, app: &mut App, th: &Theme, r: Rect, layout: &m
                 let first = start + rows.start;
                 if first >= first_vis && first < last_vis {
                     let look = CopyLook { bg: tint, selected: is_sel, flash };
-                    if let Some(b) = draw_copy_button(buf, th, &lines[rows.start], &lang, cx, y0, content_w, look) {
+                    if let Some(b) = draw_copy_button(buf, th, &lines[rows.start], lang, cx, y0, content_w, look) {
                         layout.code_copy.push((y0, b.0, b.1, *idx, k));
                     }
                 }
@@ -604,23 +611,45 @@ fn draw_scrollback(f: &mut Frame, app: &mut App, th: &Theme, r: Rect, layout: &m
     }
 }
 
+/// The links and code blocks in `lines` (an entry's rendered lines), cached
+/// on the entry for as long as it keeps drawing the same lines.
+fn decor_for(entry: &Entry, lines: &Rc<Vec<Line<'static>>>, th: &Theme) -> Rc<crate::model::Decor> {
+    if let Some((l, d)) = entry.decor.borrow().as_ref() {
+        if Rc::ptr_eq(l, lines) {
+            return d.clone();
+        }
+    }
+    let md = entry.markdown();
+    let code = match md {
+        Some(md) => crate::markdown::code_block_rows(lines, th.bg_raised)
+            .into_iter()
+            .zip(crate::markdown::code_blocks(md))
+            .map(|(rows, (lang, _))| (rows, lang))
+            .collect(),
+        None => Vec::new(),
+    };
+    let d = Rc::new(crate::model::Decor { links: crate::links::scan(lines, md), code });
+    *entry.decor.borrow_mut() = Some((lines.clone(), d.clone()));
+    d
+}
+
 /// A block that just unfolded rolls open over [`UNFOLD`]: its body rows
 /// appear top to bottom, pushing what's below down smoothly.
-fn unroll(e: &Entry, lines: Rc<Vec<Line<'static>>>, hdr: usize) -> Rc<Vec<Line<'static>>> {
+fn unroll(e: &Entry, len: usize, hdr: usize) -> usize {
     if e.fold_seen.get() != e.fold {
         e.fold_seen.set(e.fold);
         e.unfolded_at.set((e.fold == Fold::Expanded).then(std::time::Instant::now));
     }
-    let Some(at) = e.unfolded_at.get() else { return lines };
+    let Some(at) = e.unfolded_at.get() else { return len };
     let t = progress(at, UNFOLD);
     if t >= 1.0 {
         e.unfolded_at.set(None);
-        return lines;
+        return len;
     }
-    let head = hdr.max(1).min(lines.len());
-    let body = lines.len() - head;
+    let head = hdr.max(1).min(len);
+    let body = len - head;
     let keep = head + (body as f32 * ease_out(t)).ceil() as usize;
-    if keep >= lines.len() { lines } else { Rc::new(lines[..keep].to_vec()) }
+    keep.min(len)
 }
 
 /// How long a copied code block's check and green wash last.
@@ -1603,6 +1632,31 @@ fn draw_settings(f: &mut Frame, app: &App, th: &Theme, area: Rect, layout: &mut 
     );
 }
 
+/// The viewer's rendered text, kept while the text, width and theme stay
+/// the same: scrolling a long file only redraws, it doesn't re-render.
+fn viewer_lines(text: &str, width: usize, th: &Theme) -> Rc<Vec<Line<'static>>> {
+    type Memo = Option<(u64, usize, &'static str, Rc<Vec<Line<'static>>>)>;
+    thread_local! {
+        static MEMO: std::cell::RefCell<Memo> = const { std::cell::RefCell::new(None) };
+    }
+    let key = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        text.hash(&mut h);
+        h.finish()
+    };
+    MEMO.with_borrow_mut(|m| {
+        if let Some((k, w, t, lines)) = m.as_ref() {
+            if *k == key && *w == width && *t == th.name {
+                return lines.clone();
+            }
+        }
+        let lines = Rc::new(crate::markdown::render(text, width, th));
+        *m = Some((key, width, th.name, lines.clone()));
+        lines
+    })
+}
+
 fn draw_viewer(f: &mut Frame, app: &App, th: &Theme, area: Rect, layout: &mut LayoutInfo) {
     let Overlay::Viewer { title, text, scroll } = &app.overlay else { return };
     let r = Rect { x: area.x + 2, y: area.y + 1, width: area.width.saturating_sub(4), height: area.height.saturating_sub(2) };
@@ -1614,12 +1668,12 @@ fn draw_viewer(f: &mut Frame, app: &App, th: &Theme, area: Rect, layout: &mut La
     let inner = block.inner(r);
     f.render_widget(block, r);
     let inner = Rect { x: inner.x + 1, width: inner.width.saturating_sub(2), ..inner };
-    let lines = crate::markdown::render(text, inner.width as usize, th);
+    let lines = viewer_lines(text, inner.width as usize, th);
     let max = lines.len().saturating_sub(inner.height as usize);
     layout.viewer_max = max;
     layout.viewer_page = inner.height as usize;
     let s = (*scroll).min(max);
-    let vis: Vec<Line> = lines.into_iter().skip(s).take(inner.height as usize).collect();
+    let vis: Vec<Line> = lines.iter().skip(s).take(inner.height as usize).cloned().collect();
     f.render_widget(Paragraph::new(vis), inner);
 }
 
@@ -1730,6 +1784,24 @@ fn draw_bg_tasks(f: &mut Frame, app: &App, th: &Theme, area: Rect, layout: &mut 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn meter_wake_lands_on_the_next_fade() {
+        use super::{METER_FADE_MS, METER_PERIOD_MS, meter_fading, meter_next_fade};
+        let tick = |ms: u64| ms / crate::anim::TICK_MS;
+        for real in (0..3 * METER_PERIOD_MS).step_by(7) {
+            let ms = crate::anim::tick_ms(tick(real));
+            let d = meter_next_fade(ms);
+            if d == 0 {
+                continue;
+            }
+            // Asleep until then: no fade is missed in between…
+            assert!(!meter_fading(tick(ms)), "{ms}");
+            // …and the fade is under way when the loop wakes.
+            assert!(meter_fading(tick(ms + d + crate::anim::TICK_MS)), "{ms} + {d}");
+            assert!(d <= METER_PERIOD_MS - 2 * METER_FADE_MS);
+        }
+    }
+
     use super::*;
     use crate::app::SessionKind;
     use crate::config::Config;

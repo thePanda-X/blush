@@ -39,8 +39,8 @@ if-addrs = "0.15.0"
 getrandom = "0.4.3"
 
 [profile.release]
-lto = "thin"
-codegen-units = 4
+lto = "fat"
+codegen-units = 1
 strip = true
 
 [target."cfg(unix)".dependencies]
