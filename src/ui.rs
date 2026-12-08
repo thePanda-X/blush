@@ -604,9 +604,22 @@ fn draw_scrollback(f: &mut Frame, app: &mut App, th: &Theme, r: Rect, layout: &m
             let (g, c) = if i >= thumb_top && i < thumb_top + thumb_h { ("┃", th.scrollbar_fg) } else { ("│", th.scrollbar_bg) };
             buf.set_string(bar_x, r.y + i as u16, g, Style::default().fg(c));
         }
-        if app.scroll > 0 {
-            let label = "▾";
-            buf.set_string(r.x + r.width / 2, r.y + r.height - 1, label, Style::default().fg(th.gray));
+    }
+    // Scrolled up: a clickable pill to jump back to the newest output (and,
+    // mid-turn, to keep following the stream).
+    if app.scroll > 0 && view_h >= 3 {
+        let label = if app.responding { " ↓ Jump to live " } else { " ↓ Jump to latest " };
+        let w = crate::text::width(label) as u16;
+        if w + 4 <= r.width {
+            let x = r.x + (r.width - w) / 2;
+            let y = r.y + r.height - 1;
+            let style = if app.responding {
+                Style::default().fg(th.bg).bg(th.accent).add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(th.text).bg(th.bg_hover)
+            };
+            buf.set_string(x, y, label, style);
+            layout.jump_button = Some(Rect { x, y, width: w, height: 1 });
         }
     }
 }
@@ -1934,6 +1947,34 @@ mod tests {
         app.scroll_shown = 0.0; // skip the glide back down
         let attached = screen(&mut app, 60, 24);
         assert!(attached.contains("msg 49"), "{attached}");
+    }
+
+    #[test]
+    fn jump_button_reattaches_to_the_stream() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(Config::default(), std::env::temp_dir(), tx, SessionKind::New);
+        app.transcript.entries.clear();
+        for i in 0..40 {
+            app.transcript.push(Block::User { text: format!("msg {i:02}"), queued: false, tag: None });
+        }
+        let at_bottom = screen(&mut app, 60, 24);
+        assert!(!at_bottom.contains("Jump to") && app.layout.jump_button.is_none(), "{at_bottom}");
+
+        app.follow = false;
+        app.scroll = 8;
+        app.scroll_shown = 8.0;
+        app.responding = true;
+        let up = screen(&mut app, 60, 24);
+        assert!(up.contains("Jump to live"), "{up}");
+        let b = app.layout.jump_button.expect("jump button");
+        assert!(app.layout.scroll_area.contains((b.x, b.y).into()));
+
+        app.jump_to_latest();
+        assert!(app.follow && app.scroll == 0);
+        app.transcript.push(Block::User { text: "msg 40".into(), queued: false, tag: None });
+        app.scroll_shown = 0.0;
+        let after = screen(&mut app, 60, 24);
+        assert!(after.contains("msg 40") && app.layout.jump_button.is_none(), "{after}");
     }
 
     #[test]

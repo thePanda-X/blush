@@ -339,6 +339,8 @@ pub struct LayoutInfo {
     pub narrator_button: Option<Rect>,
     /// The footer's "N in background" chip: opens the background tasks viewer.
     pub bg_button: Option<Rect>,
+    /// The "jump to latest" pill shown over the scrollback while scrolled up.
+    pub jump_button: Option<Rect>,
     /// Clickable links on screen: (row, x start, x end exclusive, url).
     pub links: Vec<(u16, u16, u16, String)>,
     /// Code blocks' copy buttons: (row, x start, x end exclusive, entry, block).
@@ -2483,6 +2485,16 @@ impl App {
         self.follow = next == 0;
     }
 
+    /// Back to the newest output and stick to it, so a streaming reply keeps
+    /// scrolling into view again.
+    pub fn jump_to_latest(&mut self) {
+        self.scroll = 0;
+        self.follow = true;
+        if self.focus == Focus::Scrollback {
+            self.selected = self.visible_entries().last().copied();
+        }
+    }
+
     async fn on_mouse(&mut self, m: MouseEvent) {
         match m.kind {
             MouseEventKind::ScrollUp => {
@@ -2534,6 +2546,12 @@ impl App {
                     return;
                 }
                 let (x, y) = (m.column, m.row);
+                if let Some(b) = self.layout.jump_button {
+                    if b.contains((x, y).into()) {
+                        self.jump_to_latest();
+                        return;
+                    }
+                }
                 if let Some(b) = self.layout.stop_button {
                     if b.contains((x, y).into()) {
                         self.cancel_turn();
