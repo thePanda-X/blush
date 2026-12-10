@@ -3,11 +3,12 @@
 
 import * as Dialog from "@radix-ui/react-dialog";
 import * as Dropdown from "@radix-ui/react-dropdown-menu";
-import { Lock, Palette, Plus, RefreshCw, X } from "lucide-react";
+import { Lock, Palette, Plus, Power, RefreshCw, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { ago, basename, shortMode } from "../lib/format";
 import { attach, getState, loadHistory, lock, openSession, setTheme, toast, useStore } from "../lib/store";
 import type { HistoryItem, HostSummary } from "../lib/types";
+import { ShutdownDialog } from "./Power";
 import { KindBadge } from "./SessionView";
 import { Button, cx, IconButton, Menu, MenuChoice, MenuContent, MenuLabel, MenuTrigger } from "./ui";
 
@@ -217,6 +218,8 @@ export function Sidebar() {
   const version = useStore((s) => s.version);
   const machine = useStore((s) => s.machine);
   const [newOpen, setNewOpen] = useState(false);
+  const [shutdownOpen, setShutdownOpen] = useState(false);
+  const canPower = useStore((s) => s.power);
 
   useEffect(() => {
     if (link === "open" && !history.loaded && !history.loading) loadHistory(true);
@@ -286,6 +289,11 @@ export function Sidebar() {
           </MenuContent>
         </Menu>
         <span className="flex-1 truncate text-center text-[0.8em] text-dim">{version && `v${version}`}</span>
+        {canPower && (
+          <IconButton label="Shut down the computer" onClick={() => setShutdownOpen(true)} className="hover:text-bad" data-action="shutdown">
+            <Power size={14} />
+          </IconButton>
+        )}
         <Dropdown.Root>
           <Dropdown.Trigger asChild>
             <IconButton label="Lock this browser" data-action="lock-menu">
@@ -300,6 +308,7 @@ export function Sidebar() {
         </Dropdown.Root>
       </div>
       <NewSessionDialog open={newOpen} onOpenChange={setNewOpen} />
+      <ShutdownDialog open={shutdownOpen} onOpenChange={setShutdownOpen} />
     </div>
   );
 }

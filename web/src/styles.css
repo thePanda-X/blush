@@ -189,6 +189,24 @@ button:disabled { cursor: default; }
   box-shadow: 0 20px 60px rgb(0 0 0 / 0.5);
 }
 .toast { animation: slide-up 140ms ease-out; }
+/* The file browser: full screen on phones, a large sheet on wider screens. */
+.files-panel {
+  position: fixed; inset: 0; z-index: 50; display: flex; flex-direction: column;
+  background: var(--bg); animation: fade-in 120ms ease-out;
+}
+@media (min-width: 768px) {
+  .files-panel { inset: 3vh 3vw; border: 1px solid var(--border-active); border-radius: 10px; overflow: hidden; box-shadow: 0 20px 60px rgb(0 0 0 / 0.5); }
+}
+.file-view { display: flex; min-width: max-content; font-size: 0.88em; line-height: 1.5; padding: 0.6em 0; }
+.file-view pre { margin: 0; white-space: pre; }
+.file-gutter { padding: 0 0.8em 0 1em; text-align: right; color: var(--gray-dim); user-select: none; border-right: 1px solid var(--border); }
+.file-code { padding: 0 1em; color: var(--text); }
+.checkerboard {
+  background-color: var(--bg-raised);
+  background-image: linear-gradient(45deg, var(--bg-hover) 25%, transparent 25%, transparent 75%, var(--bg-hover) 75%),
+    linear-gradient(45deg, var(--bg-hover) 25%, transparent 25%, transparent 75%, var(--bg-hover) 75%);
+  background-size: 16px 16px; background-position: 0 0, 8px 8px;
+}
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }

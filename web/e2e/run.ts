@@ -26,7 +26,8 @@ const STATE = join(TMP, "mock-state.json");
 const MOCK_LOG = join(TMP, "mock.log");
 const EXE = join(ROOT, "target", "debug", process.platform === "win32" ? "blush.exe" : "blush");
 const PORT = 4799;
-const env = { ...process.env, BLUSH_HOME: HOME, BLUSH_NO_UPDATE: "1" };
+// Never let a test turn this computer off.
+const env = { ...process.env, BLUSH_HOME: HOME, BLUSH_NO_UPDATE: "1", BLUSH_POWER_DRY_RUN: "1" };
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const blush = (...args: string[]) => spawnSync(EXE, args, { env, encoding: "utf8", timeout: 30_000 });
@@ -42,6 +43,12 @@ function setup() {
   mkdirSync(PROJ, { recursive: true });
   mkdirSync(OUT, { recursive: true });
   writeFileSync(join(PROJ, "calc.py"), "def add(a, b):\n    return a + b\n");
+  // A "screenshot" the agent saved, for the file browser (a 2×2 PNG).
+  mkdirSync(join(PROJ, "shots"), { recursive: true });
+  writeFileSync(
+    join(PROJ, "shots", "screen.png"),
+    Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGP4tOM8EDFAKABF1gnljLqKIAAAAABJRU5ErkJggg==", "base64"),
+  );
   try {
     execFileSync("git", ["init", "-q", "-b", "main"], { cwd: PROJ });
   } catch {
@@ -180,6 +187,10 @@ async function main() {
     const r = blush("web", "status");
     assert(/is running on port 4799/.test(r.stdout), r.stdout);
     writeFileSync(join(OUT, "cli-web-status.txt"), r.stdout);
+  });
+  await step("server keeps the computer awake", async () => {
+    const log = readFileSync(join(HOME, "logs", "web.log"), "utf8");
+    assert(/keeping the computer awake/.test(log), log.split("\n").slice(-5).join("\n"));
   });
 
   startTui();
@@ -503,6 +514,57 @@ async function main() {
     await page.getByText("Done").last().waitFor();
   });
 
+  await step("files: recently changed shows the screenshot, and the viewer opens it", async () => {
+    await page.locator("[data-action=files]").click();
+    const panel = page.locator("[data-files]");
+    await panel.waitFor();
+    await panel.getByRole("button", { name: /screen\.png/ }).click();
+    const img = panel.locator("img[alt='screen.png']");
+    await img.waitFor();
+    await page.waitForFunction(() => (document.querySelector("[data-files] img") as HTMLImageElement | null)?.naturalWidth === 2);
+    await shot(page, "desktop-15a-files-image");
+  });
+
+  await step("files: the tree expands folders and shows highlighted code", async () => {
+    const panel = page.locator("[data-files]");
+    await panel.locator("[data-tab=tree]").click();
+    await panel.getByRole("button", { name: "calc.py" }).click();
+    await panel.locator(".file-code .hljs-keyword").first().waitFor();
+    assert((await panel.locator(".file-gutter").textContent())?.startsWith("1\n2"), "no line numbers");
+    await panel.getByRole("button", { name: /^shots$/ }).click();
+    await panel.getByRole("button", { name: "screen.png" }).waitFor();
+    await shot(page, "desktop-15b-files-code");
+    await page.keyboard.press("Escape");
+    await panel.waitFor({ state: "detached" });
+  });
+
+  await step("files API: stays inside the session's folder and needs the token", async () => {
+    const hostId = await page.evaluate(() => location.hash.split("/").pop()!);
+    const get = (path: string, auth = true) =>
+      fetch(`${base}/api/files/raw?host=${hostId}&path=${encodeURIComponent(path)}`, { headers: auth ? { "x-blush-token": token } : {} });
+    assert((await get("calc.py")).status === 200, "can't read calc.py");
+    assert((await get("calc.py", false)).status === 401, "read without a token");
+    for (const bad of ["../home/config.toml", "..\home\config.toml", "shots/../../home/config.toml", join(HOME, "config.toml")]) {
+      const r = await get(bad);
+      assert(r.status !== 200, `served ${bad}`);
+    }
+    const raw = await get("calc.py");
+    assert(/sandbox/.test(raw.headers.get("content-security-policy") ?? ""), "raw files aren't sandboxed");
+  });
+
+  await step("shut down: confirm starts a countdown everywhere, cancel calls it off", async () => {
+    await page.locator("[data-action=shutdown]").click();
+    await page.getByRole("alertdialog").waitFor();
+    await shot(page, "desktop-15c-shutdown-confirm");
+    await page.locator("[data-action=confirm-shutdown]").click();
+    await page.locator("[data-shutdown]").getByText(/shuts down in \d+s/).waitFor();
+    await shot(page, "desktop-15d-shutdown-countdown");
+    await page.locator("[data-action=cancel-shutdown]").click();
+    await page.locator("[data-shutdown]").waitFor({ state: "detached" });
+    const log = readFileSync(join(HOME, "logs", "web.log"), "utf8");
+    assert(!/shutting the computer down/.test(log), "it went ahead anyway");
+  });
+
   await step("theme menu switches the palette (and back)", async () => {
     await page.locator("[data-action=session-menu]").click();
     await page.getByRole("menuitem").filter({ hasText: "rosepine" }).click();
@@ -615,6 +677,21 @@ async function main() {
     await mp.getByRole("menuitem", { name: "Detach" }).waitFor();
     await shot(mp, "pixel8-08-session-menu");
     await mp.keyboard.press("Escape");
+  });
+
+  await step("phone: files panel shows the list, then the file, then back", async () => {
+    await mp.locator("[data-action=files]").tap();
+    const panel = mp.locator("[data-files]");
+    await panel.waitFor();
+    await panel.getByRole("button", { name: /calc\.py/ }).first().tap();
+    await panel.locator(".file-code").waitFor();
+    assert(!(await panel.locator("[data-tab=tree]").isVisible()), "list still visible next to the file");
+    await shot(mp, "pixel8-08a-files-code");
+    await panel.locator("[data-action=files-back]").tap();
+    await panel.locator("[data-tab=tree]").waitFor();
+    await shot(mp, "pixel8-08b-files-list");
+    await mp.keyboard.press("Escape");
+    await panel.waitFor({ state: "detached" });
   });
 
   await step("phone: back button detaches", async () => {

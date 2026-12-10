@@ -63,7 +63,12 @@ pub struct Hub {
     shutdown: Notify,
     /// An agent process for listing past sessions, started on first use.
     lister: tokio::sync::Mutex<Option<Arc<AcpClient>>>,
+    /// A shutdown the web asked for: when (unix ms) and the timer that does it.
+    power: Mutex<Option<(i64, tokio::task::JoinHandle<()>)>>,
 }
+
+/// How long a shutdown from the web waits, so it can be called off.
+const SHUTDOWN_DELAY: Duration = Duration::from_secs(30);
 
 type Shared = Arc<Hub>;
 
@@ -118,9 +123,62 @@ impl Hub {
 
     fn broadcast_hosts(st: &mut HubState) {
         let msg = Self::hosts_msg(st);
+        Self::broadcast(st, &msg);
+    }
+
+    fn broadcast(st: &HubState, msg: &str) {
         for c in st.clients.values() {
-            let _ = c.tx.send(msg.clone());
+            let _ = c.tx.send(msg.to_string());
         }
+    }
+
+    fn power_at(&self) -> Option<i64> {
+        self.power.lock().unwrap().as_ref().map(|(at, _)| *at)
+    }
+
+    fn power_msg(&self) -> String {
+        json!({"t": "power", "at": self.power_at()}).to_string()
+    }
+
+    /// Schedule (or call off) turning the computer off.
+    fn set_power(self: &Arc<Self>, on: bool) -> Result<(), String> {
+        if !self.config.web.power {
+            return Err("Shutting down from the web is turned off (web.power in config.toml)".into());
+        }
+        {
+            let mut p = self.power.lock().unwrap();
+            if let Some((_, timer)) = p.take() {
+                timer.abort();
+            }
+            if on {
+                let at = chrono::Utc::now().timestamp_millis() + SHUTDOWN_DELAY.as_millis() as i64;
+                let hub = self.clone();
+                let timer = tokio::spawn(async move {
+                    tokio::time::sleep(SHUTDOWN_DELAY).await;
+                    eprintln!("[{}] shutting the computer down (asked from the web)", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"));
+                    let res = tokio::task::spawn_blocking(super::power::shutdown_now).await.unwrap_or_else(|e| Err(e.to_string()));
+                    hub.power.lock().unwrap().take();
+                    let st = hub.state.lock().unwrap();
+                    Self::broadcast(&st, &hub.power_msg());
+                    if let Err(e) = res {
+                        eprintln!("  {e}");
+                        Self::broadcast(&st, &json!({"t": "error", "message": format!("Couldn't shut down: {e}")}).to_string());
+                    }
+                });
+                *p = Some((at, timer));
+            }
+        }
+        let st = self.state.lock().unwrap();
+        Self::broadcast(&st, &self.power_msg());
+        Ok(())
+    }
+
+    /// The folder a session works in, for the file browser.
+    fn host_root(&self, id: &str) -> Option<PathBuf> {
+        let st = self.state.lock().unwrap();
+        let h = st.hosts.get(id)?;
+        let cwd = h.status.get("cwd").and_then(|c| c.as_str()).map(str::to_owned).or_else(|| h.cwd_hint.clone())?;
+        (!cwd.is_empty()).then(|| PathBuf::from(cwd))
     }
 
     /// Re-broadcast the host list if this host's summary changed.
@@ -441,6 +499,12 @@ impl Hub {
                     None => {}
                 }
             }
+            "power" => {
+                let on = s(&v, "action") == "shutdown";
+                if let Err(e) = self.set_power(on) {
+                    reply(json!({"t": "error", "message": e}));
+                }
+            }
             "ping" => reply(json!({"t": "pong"})),
             _ => {}
         }
@@ -573,6 +637,90 @@ async fn shutdown(State(hub): State<Shared>, ConnectInfo(addr): ConnectInfo<Sock
     Json(json!({"ok": true})).into_response()
 }
 
+#[derive(serde::Deserialize)]
+struct FileQuery {
+    host: String,
+    #[serde(default)]
+    path: String,
+    #[serde(default)]
+    download: Option<String>,
+}
+
+fn file_err(code: StatusCode, msg: impl Into<String>) -> Response {
+    (code, Json(json!({"error": msg.into()}))).into_response()
+}
+
+/// Run a file job off the async threads, against the session's folder.
+async fn with_root<F>(hub: &Hub, headers: &HeaderMap, host: &str, f: F) -> Response
+where
+    F: FnOnce(PathBuf) -> Response + Send + 'static,
+{
+    if !hub.authed(headers, None) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let Some(root) = hub.host_root(host) else {
+        return file_err(StatusCode::NOT_FOUND, "That session isn't running anymore");
+    };
+    tokio::task::spawn_blocking(move || f(root))
+        .await
+        .unwrap_or_else(|e| file_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+}
+
+fn no_store(mut res: Response) -> Response {
+    res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    res
+}
+
+async fn files_list(State(hub): State<Shared>, Query(q): Query<FileQuery>, headers: HeaderMap) -> Response {
+    let path = q.path.clone();
+    with_root(&hub, &headers, &q.host, move |root| match super::files::list(&root, &path) {
+        Ok(v) => no_store(Json(v).into_response()),
+        Err(e) => file_err(StatusCode::NOT_FOUND, e),
+    })
+    .await
+}
+
+async fn files_recent(State(hub): State<Shared>, Query(q): Query<FileQuery>, headers: HeaderMap) -> Response {
+    with_root(&hub, &headers, &q.host, move |root| match super::files::recent(&root, 80) {
+        Ok(v) => no_store(Json(v).into_response()),
+        Err(e) => file_err(StatusCode::NOT_FOUND, e),
+    })
+    .await
+}
+
+async fn files_raw(State(hub): State<Shared>, Query(q): Query<FileQuery>, headers: HeaderMap) -> Response {
+    let path = q.path.clone();
+    let download = q.download.is_some();
+    with_root(&hub, &headers, &q.host, move |root| {
+        let full = match super::files::resolve(&root, &path) {
+            Ok(p) if p.is_file() => p,
+            Ok(_) => return file_err(StatusCode::BAD_REQUEST, "Not a file"),
+            Err(e) => return file_err(StatusCode::NOT_FOUND, e),
+        };
+        let len = std::fs::metadata(&full).map(|m| m.len()).unwrap_or(0);
+        if len > super::files::MAX_RAW {
+            return file_err(StatusCode::PAYLOAD_TOO_LARGE, "That file is too big to open here");
+        }
+        let bytes = match std::fs::read(&full) {
+            Ok(b) => b,
+            Err(e) => return file_err(StatusCode::FORBIDDEN, format!("Can't read it: {e}")),
+        };
+        let name = full.file_name().map(|n| n.to_string_lossy().replace(['"', '\\', '\r', '\n'], "_")).unwrap_or_default();
+        let mut res = Response::builder()
+            .header(header::CONTENT_TYPE, if download { "application/octet-stream" } else { super::files::mime(&full) })
+            .header(header::CACHE_CONTROL, "no-store")
+            .header("x-content-type-options", "nosniff")
+            .header("referrer-policy", "no-referrer")
+            // Files from the project are never trusted as pages on this origin.
+            .header(header::CONTENT_SECURITY_POLICY, "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; media-src 'self'");
+        if download {
+            res = res.header(header::CONTENT_DISPOSITION, format!("attachment; filename=\"{name}\""));
+        }
+        res.body(Body::from(bytes)).unwrap()
+    })
+    .await
+}
+
 async fn host_ws(
     State(hub): State<Shared>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
@@ -651,6 +799,8 @@ async fn browser_conn(hub: Shared, socket: WebSocket) {
             "theme": hub.config.ui.theme,
             "themes": palettes(),
             "host": std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_default(),
+            "power": hub.config.web.power,
+            "powerAt": hub.power_at(),
         });
         let _ = tx.send(hello.to_string());
         let _ = tx.send(Hub::hosts_msg(&st));
@@ -741,6 +891,7 @@ pub async fn serve(config: Config) -> Result<()> {
         state: Mutex::new(HubState::default()),
         shutdown: Notify::new(),
         lister: tokio::sync::Mutex::new(None),
+        power: Mutex::new(None),
     });
     let app = Router::new()
         .route("/api/health", get(health))
@@ -749,6 +900,9 @@ pub async fn serve(config: Config) -> Result<()> {
         .route("/api/login", post(login))
         .route("/api/logout", post(logout))
         .route("/api/shutdown", post(shutdown))
+        .route("/api/files/list", get(files_list))
+        .route("/api/files/recent", get(files_recent))
+        .route("/api/files/raw", get(files_raw))
         .route("/ws", any(browser_ws))
         .route("/host", any(host_ws))
         .fallback(static_file)
@@ -762,6 +916,12 @@ pub async fn serve(config: Config) -> Result<()> {
         version: env!("BLUSH_VERSION").to_string(),
     })?;
     eprintln!("[{}] blush web listening on {bind}:{port} (pid {pid})", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"));
+    if hub.config.web.keep_awake {
+        match super::power::keep_awake() {
+            Some(how) => eprintln!("  keeping the computer awake ({how})"),
+            None => eprintln!("  couldn't keep the computer awake"),
+        }
+    }
     let stop = hub.clone();
     let result = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
         .with_graceful_shutdown(async move {

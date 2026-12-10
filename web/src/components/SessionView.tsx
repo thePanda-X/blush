@@ -1,10 +1,12 @@
 import * as AlertDialog from "@radix-ui/react-alert-dialog";
-import { ArrowDown, ArrowLeft, MoreHorizontal, Unplug } from "lucide-react";
+import { ArrowDown, ArrowLeft, FolderTree, MoreHorizontal, Power, Unplug } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { closeSession, detach, toast, useStore } from "../lib/store";
 import { PermissionCard, QuestionCard } from "./Cards";
 import { Composer, ContextMeter, StatusRow } from "./Composer";
 import { ThemeItems } from "./Sidebar";
+import { FilesDialog } from "./Files";
+import { ShutdownDialog } from "./Power";
 import { EntryView } from "./Transcript";
 import { Button, cx, IconButton, Menu, MenuContent, MenuItem, MenuSep, MenuTrigger } from "./ui";
 
@@ -14,6 +16,9 @@ export function SessionView() {
   const host = useStore((s) => s.hosts.find((h) => h.hostId === s.attached));
   const attached = useStore((s) => s.attached);
   const [confirmEnd, setConfirmEnd] = useState(false);
+  const [filesOpen, setFilesOpen] = useState(false);
+  const [shutdownOpen, setShutdownOpen] = useState(false);
+  const canPower = useStore((s) => s.power);
 
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
@@ -94,6 +99,9 @@ export function SessionView() {
           {st && <ContextMeter st={st} />}
           {kind && <KindBadge kind={kind} />}
         </div>
+        <IconButton label="Files" onClick={() => setFilesOpen(true)} disabled={!st} data-action="files">
+          <FolderTree size={17} />
+        </IconButton>
         <Button variant="ghost" size="sm" onClick={detach} className="max-lg:hidden" data-action="detach">
           <Unplug size={14} /> Detach
         </Button>
@@ -119,6 +127,9 @@ export function SessionView() {
                 Copy resume command
               </MenuItem>
             )}
+            <MenuItem onSelect={() => setFilesOpen(true)} disabled={!st}>
+              <FolderTree size={14} /> Files
+            </MenuItem>
             <MenuSep />
             <ThemeItems />
             {kind === "web" && (
@@ -126,6 +137,14 @@ export function SessionView() {
                 <MenuSep />
                 <MenuItem danger onSelect={() => setConfirmEnd(true)}>
                   End session
+                </MenuItem>
+              </>
+            )}
+            {canPower && (
+              <>
+                <MenuSep />
+                <MenuItem danger onSelect={() => setShutdownOpen(true)}>
+                  <Power size={14} /> Shut down computer…
                 </MenuItem>
               </>
             )}
@@ -173,6 +192,9 @@ export function SessionView() {
           </div>
         </div>
       )}
+
+      <ShutdownDialog open={shutdownOpen} onOpenChange={setShutdownOpen} />
+      {attached && <FilesDialog open={filesOpen} onOpenChange={setFilesOpen} hostId={attached} rootLabel={cwdLabel} />}
 
       <AlertDialog.Root open={confirmEnd} onOpenChange={setConfirmEnd}>
         <AlertDialog.Portal>

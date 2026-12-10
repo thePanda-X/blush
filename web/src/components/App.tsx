@@ -1,6 +1,7 @@
 import * as Tooltip from "@radix-ui/react-tooltip";
 import { useState } from "react";
 import { unlock, useStore } from "../lib/store";
+import { ShutdownBanner } from "./Power";
 import { SessionView } from "./SessionView";
 import { Sidebar } from "./Sidebar";
 import { Button, cx } from "./ui";
@@ -21,6 +22,7 @@ export function App() {
         </main>
       </div>
       <Banner />
+      <ShutdownBanner />
       <Toasts />
     </Tooltip.Provider>
   );

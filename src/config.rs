@@ -53,11 +53,15 @@ pub struct WebConfig {
     pub bind: String,
     /// Share running TUI sessions with the web server while it's up.
     pub share: bool,
+    /// Keep the computer from sleeping while the web server runs.
+    pub keep_awake: bool,
+    /// Offer a button in the web app that shuts the computer down.
+    pub power: bool,
 }
 
 impl Default for WebConfig {
     fn default() -> Self {
-        WebConfig { port: 4777, bind: "0.0.0.0".into(), share: true }
+        WebConfig { port: 4777, bind: "0.0.0.0".into(), share: true, keep_awake: true, power: true }
     }
 }
 

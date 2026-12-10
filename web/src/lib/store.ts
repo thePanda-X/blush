@@ -37,6 +37,10 @@ export interface State {
   gone: { hostId: string; reason: string } | null;
   history: { items: HistoryItem[]; cursor: string | null; loading: boolean; loaded: boolean; error: string | null };
   toasts: Toast[];
+  /** The server lets the web shut the computer down. */
+  power: boolean;
+  /** When a shutdown asked for from the web happens (unix ms), if one is pending. */
+  powerAt: number | null;
 }
 
 let state: State = {
@@ -52,6 +56,8 @@ let state: State = {
   gone: null,
   history: { items: [], cursor: null, loading: false, loaded: false, error: null },
   toasts: [],
+  power: false,
+  powerAt: null,
 };
 
 const listeners = new Set<() => void>();
@@ -187,7 +193,7 @@ function onMessage(m: any) {
   switch (m.t) {
     case "hello": {
       const theme = savedTheme() ?? m.theme;
-      set({ version: m.version, machine: m.host, themes: m.themes, serverTheme: m.theme, theme });
+      set({ version: m.version, machine: m.host, themes: m.themes, serverTheme: m.theme, theme, power: !!m.power, powerAt: m.powerAt ?? null });
       applyPalette(m.themes[theme] ?? m.themes[m.theme]);
       break;
     }
@@ -252,6 +258,9 @@ function onMessage(m: any) {
       }));
       break;
     }
+    case "power":
+      set({ powerAt: m.at ?? null });
+      break;
     case "error":
       toast(m.message, "error");
       break;
@@ -338,6 +347,11 @@ export async function openSession(item: { sessionId?: string; cwd: string; title
 
 export function closeSession(hostId: string) {
   send({ t: "close", hostId });
+}
+
+/** Shut the computer down after the server's grace period, or call that off. */
+export function power(action: "shutdown" | "cancel") {
+  if (!send({ t: "power", action })) toast("Not connected — reconnecting…", "error");
 }
 
 export async function unlock(token: string): Promise<string | null> {

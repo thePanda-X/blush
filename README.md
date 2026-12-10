@@ -158,6 +158,16 @@ blush web down     # stop it, along with any sessions it opened
 - **Open any other session.** **Recent** lists past sessions from every project. Opening one
   starts it on this machine without a terminal, and **New** starts a fresh one in a folder you
   choose. These sessions are tagged `web`, and **End session** stops them.
+- **Browse the session's files.** The folder button in a session's header opens its working
+  folder read-only: **Recently changed** lists the newest files first (handy for screenshots the
+  agent saves), **All files** is a tree, and the viewer shows images, video, and highlighted code.
+  Browsing stays inside the session's folder.
+- **Shut the computer down.** The power button (bottom of the session list, or the session menu)
+  turns this computer off after a 30-second countdown that any open browser can cancel. Set
+  `web.power = false` to remove it.
+- **Stays awake.** While the server runs, it keeps the computer from sleeping when idle, so
+  a session you left running is still reachable later. The screen can still turn off, and closing a
+  laptop's lid still does what your OS settings say. Set `web.keep_awake = false` to turn it off.
 - **The same look.** The web app uses blush's themes, which follow `ui.theme` by default, and
   you can pick another one per browser.
 
@@ -175,6 +185,8 @@ cookie, so you can bookmark the plain address afterwards. The token lives in
 port = 4777          # where the server listens
 bind = "0.0.0.0"     # "127.0.0.1" keeps it to this machine
 share = true         # share running TUI sessions while the server is up
+keep_awake = true    # keep the computer from sleeping while the server runs
+power = true         # show a button that shuts the computer down
 ```
 
 ## Keyboard & mouse
@@ -501,6 +513,8 @@ notify = true         # chime when Claude finishes or needs you
 port = 4777           # blush web: where the server listens
 bind = "0.0.0.0"      # "127.0.0.1" keeps it on this machine
 share = true          # share running TUI sessions with the web
+keep_awake = true     # don't let the computer sleep while blush web runs
+power = true          # allow shutting the computer down from the web
 
 [update]
 auto = true                  # check GitHub on launch and self-update

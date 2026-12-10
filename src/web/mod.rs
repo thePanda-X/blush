@@ -12,8 +12,10 @@
 //! each host's state and relays it to the browsers attached to it.
 
 pub mod assets;
+pub mod files;
 pub mod host;
 pub mod hub;
+pub mod power;
 pub mod sync;
 
 use std::path::PathBuf;
