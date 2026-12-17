@@ -57,11 +57,14 @@ pub struct WebConfig {
     pub keep_awake: bool,
     /// Offer a button in the web app that shuts the computer down.
     pub power: bool,
+    /// Password browsers sign in with. Empty = generate one on first start.
+    /// Change it with `blush web password`, `/web password`, or Settings (F2).
+    pub password: String,
 }
 
 impl Default for WebConfig {
     fn default() -> Self {
-        WebConfig { port: 4777, bind: "0.0.0.0".into(), share: true, keep_awake: true, power: true }
+        WebConfig { port: 4777, bind: "0.0.0.0".into(), share: true, keep_awake: true, power: true, password: String::new() }
     }
 }
 

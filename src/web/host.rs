@@ -33,8 +33,8 @@ pub fn spawn_bridge(tx: mpsc::UnboundedSender<AppMsg>, id: String, kind: &'stati
                 return;
             }
             attempts += 1;
-            if let (Some(info), Ok(token)) = (super::read_info(), super::token()) {
-                let url = format!("ws://127.0.0.1:{}/host?token={token}", info.port);
+            if let (Some(info), Ok(password)) = (super::read_info(), super::password()) {
+                let url = format!("ws://127.0.0.1:{}/host?k={}", info.port, super::key(&password));
                 if let Ok(Ok((ws, _))) = tokio::time::timeout(Duration::from_secs(5), tokio_tungstenite::connect_async(url)).await {
                     link(ws, &tx, &id, kind).await;
                     if once {

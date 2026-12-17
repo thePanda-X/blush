@@ -122,6 +122,14 @@ enum WebAction {
     Up,
     /// Stop the web server (and the sessions it opened).
     Down,
+    /// Show the web password, set your own, or generate a new one.
+    Password {
+        /// The new password (at least 4 characters).
+        password: Option<String>,
+        /// Replace it with a new random password.
+        #[arg(long)]
+        generate: bool,
+    },
     /// Run the web server in the foreground.
     #[command(hide = true)]
     Serve,
@@ -205,6 +213,7 @@ fn run_web(action: Option<WebAction>, config: Config) -> Result<()> {
         None | Some(WebAction::Status) => std::process::exit(web::cli(Some("status"))),
         Some(WebAction::Up) => std::process::exit(web::cli(Some("up"))),
         Some(WebAction::Down) => std::process::exit(web::cli(Some("down"))),
+        Some(WebAction::Password { password, generate }) => std::process::exit(web::password_cli(password.as_deref(), generate)),
         Some(WebAction::Serve) => rt()?.block_on(web::hub::serve(config)),
         Some(WebAction::Host { id, cwd, resume }) => {
             let kind = match resume {

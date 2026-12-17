@@ -24,7 +24,10 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 
-use crate::config::home_dir;
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
+
+use crate::config::{Config, config_path, home_dir};
 
 /// What `blush web serve` writes once it's listening.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -53,23 +56,75 @@ pub fn log_path() -> PathBuf {
     home_dir().join("logs").join("web.log")
 }
 
-/// The access token browsers need. Created once and kept, so a link saved on
-/// a phone keeps working across restarts.
-pub fn token() -> Result<String> {
-    let path = token_path();
-    if let Ok(t) = std::fs::read_to_string(&path) {
-        let t = t.trim().to_string();
-        if t.len() >= 16 {
-            return Ok(t);
-        }
+/// The password browsers need: `web.password` in config.toml.
+///
+/// When none is set, the token older versions generated is adopted (so links
+/// saved on a phone keep working), or a new one is made, and it's written to
+/// the config so it can be read and changed there.
+pub fn password() -> Result<String> {
+    if let Some(p) = configured_password() {
+        return Ok(p);
     }
-    let mut buf = [0u8; 18];
-    getrandom::fill(&mut buf).map_err(|e| anyhow!("no randomness for the web token: {e}"))?;
-    let t: String = buf.iter().map(|b| format!("{b:02x}")).collect();
-    std::fs::create_dir_all(web_dir())?;
-    std::fs::write(&path, &t).with_context(|| format!("writing {}", path.display()))?;
-    restrict_permissions(&path);
-    Ok(t)
+    let path = token_path();
+    let p = match std::fs::read_to_string(&path) {
+        Ok(t) if !t.trim().is_empty() => t.trim().to_string(),
+        _ => {
+            // Also kept in a file of its own, so it stays put even if config.toml
+            // can't be written (or doesn't parse) right now.
+            let p = generate_password()?;
+            std::fs::create_dir_all(web_dir())?;
+            std::fs::write(&path, &p).with_context(|| format!("writing {}", path.display()))?;
+            restrict_permissions(&path);
+            p
+        }
+    };
+    let keep = p.clone();
+    Config::persist(|c| c.web.password = keep);
+    Ok(p)
+}
+
+fn configured_password() -> Option<String> {
+    let text = std::fs::read_to_string(config_path()).ok()?;
+    let c: Config = toml::from_str(&text).ok()?;
+    let p = c.web.password.trim();
+    (!p.is_empty()).then(|| p.to_string())
+}
+
+/// Set the web password. A running server picks it up straight away, and
+/// browsers signed in with the old one have to sign in again.
+pub fn set_password(p: &str) -> Result<String> {
+    let p = p.trim();
+    if p.chars().count() < 4 {
+        bail!("the web password needs at least 4 characters");
+    }
+    if let Ok(text) = std::fs::read_to_string(config_path()) {
+        toml::from_str::<Config>(&text).map_err(|e| anyhow!("{} doesn't parse, fix it first: {}", config_path().display(), e.message()))?;
+    }
+    let keep = p.to_string();
+    Config::persist(|c| c.web.password = keep);
+    Ok(p.to_string())
+}
+
+/// A random password that's easy to read off a screen and type on a phone.
+pub fn generate_password() -> Result<String> {
+    const ALPHABET: &[u8] = b"abcdefghjkmnpqrstuvwxyz23456789";
+    let mut out = String::new();
+    while out.len() < 16 {
+        let mut buf = [0u8; 32];
+        getrandom::fill(&mut buf).map_err(|e| anyhow!("no randomness for the web password: {e}"))?;
+        // Rejection sampling keeps every character equally likely.
+        let limit = (256 / ALPHABET.len() * ALPHABET.len()) as u8;
+        out.extend(buf.iter().filter(|&&b| b < limit).map(|&b| ALPHABET[b as usize % ALPHABET.len()] as char));
+    }
+    out.truncate(16);
+    Ok(out)
+}
+
+/// The password as it travels in links, cookies and headers: base64url, so
+/// it isn't readable at a glance and any characters survive the trip.
+/// (Encoding, not encryption.)
+pub fn key(password: &str) -> String {
+    B64.encode(password.as_bytes())
 }
 
 #[cfg(unix)]
@@ -114,40 +169,87 @@ pub fn running() -> Option<ServerInfo> {
     (v.get("pid").and_then(|p| p.as_u64()) == Some(info.pid as u64)).then_some(info)
 }
 
-/// Addresses other devices can use, best first, then localhost.
-pub fn urls(info: &ServerInfo, token: &str) -> Vec<String> {
+/// Addresses other devices can use, best first, then localhost: this
+/// machine's tailnet name, then its Tailscale IP, then LAN addresses.
+pub fn urls(info: &ServerInfo, password: &str) -> Vec<String> {
     let mut hosts: Vec<String> = Vec::new();
     let local_only = info.bind == "127.0.0.1" || info.bind == "localhost" || info.bind == "::1";
     if !local_only {
-        let mut ips: Vec<(u8, String)> = if_addrs::get_if_addrs()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|i| !i.is_loopback())
-            .filter_map(|i| match i.ip() {
-                std::net::IpAddr::V4(v4) if !v4.is_link_local() => {
-                    // Private LAN ranges first, then Tailscale-style CGNAT, then the rest.
-                    let o = v4.octets();
-                    let rank = if v4.is_private() {
-                        0
-                    } else if o[0] == 100 && (64..128).contains(&o[1]) {
-                        1
-                    } else {
-                        2
-                    };
-                    Some((rank, v4.to_string()))
-                }
-                _ => None,
-            })
-            .collect();
-        ips.sort();
-        ips.dedup();
-        hosts.extend(ips.into_iter().map(|(_, ip)| ip));
         if info.bind != "0.0.0.0" && info.bind != "::" {
-            hosts = vec![info.bind.clone()];
+            hosts.push(info.bind.clone());
+        } else {
+            hosts.extend(tailnet_name());
+            let mut ips: Vec<(u8, String)> = if_addrs::get_if_addrs()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|i| !i.is_loopback())
+                .filter_map(|i| match i.ip() {
+                    std::net::IpAddr::V4(v4) if !v4.is_link_local() => {
+                        // Tailscale's CGNAT range first, then private LAN ranges, then the rest.
+                        let o = v4.octets();
+                        let rank = if o[0] == 100 && (64..128).contains(&o[1]) {
+                            0
+                        } else if v4.is_private() {
+                            1
+                        } else {
+                            2
+                        };
+                        Some((rank, v4.to_string()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            ips.sort();
+            ips.dedup();
+            hosts.extend(ips.into_iter().map(|(_, ip)| ip));
         }
     }
     hosts.push("localhost".into());
-    hosts.into_iter().map(|h| format!("http://{h}:{}/?token={token}", info.port)).collect()
+    let k = key(password);
+    hosts.into_iter().map(|h| format!("http://{h}:{}/?k={k}", info.port)).collect()
+}
+
+/// This machine's MagicDNS name (`box.tail1234.ts.net`), when Tailscale is
+/// installed, running, and has MagicDNS on.
+fn tailnet_name() -> Option<String> {
+    let exe = which::which("tailscale").ok().or_else(|| {
+        [
+            r"C:\Program Files\Tailscale\tailscale.exe",
+            "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+        ]
+        .into_iter()
+        .map(PathBuf::from)
+        .find(|p| p.is_file())
+    })?;
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(["status", "--json", "--peers=false"]).stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    // Don't let a wedged daemon hold up `blush web`.
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(cmd.output());
+    });
+    let out = rx.recv_timeout(Duration::from_secs(3)).ok()?.ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    parse_tailnet_name(&String::from_utf8_lossy(&out.stdout))
+}
+
+fn parse_tailnet_name(status_json: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(status_json).ok()?;
+    if v.get("BackendState").and_then(|s| s.as_str()) != Some("Running") {
+        return None;
+    }
+    if v.pointer("/CurrentTailnet/MagicDNSEnabled").and_then(|b| b.as_bool()) == Some(false) {
+        return None;
+    }
+    let name = v.pointer("/Self/DNSName")?.as_str()?.trim_end_matches('.');
+    (!name.is_empty()).then(|| name.to_string())
 }
 
 /// A QR code for `text`, drawn with half blocks (two rows per line).
@@ -190,9 +292,9 @@ fn uptime(started: i64) -> String {
 }
 
 /// Live session count from the hub, for `blush web`.
-fn session_count(info: &ServerInfo, token: &str) -> Option<u64> {
+fn session_count(info: &ServerInfo, password: &str) -> Option<u64> {
     let url = format!("http://127.0.0.1:{}/api/status", info.port);
-    let mut res = agent().get(&url).header("x-blush-token", token).call().ok()?;
+    let mut res = agent().get(&url).header("x-blush-token", key(password)).call().ok()?;
     let v: serde_json::Value = serde_json::from_str(&res.body_mut().read_to_string().ok()?).ok()?;
     v.get("sessions").and_then(|s| s.as_u64())
 }
@@ -206,16 +308,17 @@ pub fn status_text(with_qr: bool) -> String {
 }
 
 fn describe(info: &ServerInfo, verb: &str, with_qr: bool) -> String {
-    let token = token().unwrap_or_default();
-    let urls = urls(info, &token);
+    let password = password().unwrap_or_default();
+    let urls = urls(info, &password);
     let mut s = format!("blush web {verb} on port {} (pid {}, up {})", info.port, info.pid, uptime(info.started));
-    if let Some(n) = session_count(info, &token) {
+    if let Some(n) = session_count(info, &password) {
         s.push_str(&format!(" · {n} live session{}", if n == 1 { "" } else { "s" }));
     }
     s.push_str("\n\nOpen on your phone or any browser:\n");
     for u in &urls {
         s.push_str(&format!("  {u}\n"));
     }
+    s.push_str(&format!("\nPassword: {password}  (change it with `blush web password`)\n"));
     if with_qr && let Some(code) = urls.first().and_then(|u| qr(u)) {
         s.push('\n');
         s.push_str(&code);
@@ -230,7 +333,7 @@ pub fn up(with_qr: bool) -> Result<String> {
     if let Some(info) = running() {
         return Ok(describe(&info, "is already running", with_qr));
     }
-    token()?;
+    password()?;
     let exe = std::env::current_exe().context("locating the blush binary")?;
     let log = log_path();
     std::fs::create_dir_all(log.parent().unwrap())?;
@@ -268,9 +371,9 @@ pub fn down() -> Result<bool> {
         }
         return Ok(false);
     };
-    let token = token()?;
+    let k = key(&password()?);
     let url = format!("http://127.0.0.1:{}/api/shutdown", info.port);
-    let _ = agent().post(&url).header("x-blush-token", &token).send_empty();
+    let _ = agent().post(&url).header("x-blush-token", &k).send_empty();
     let deadline = Instant::now() + Duration::from_secs(4);
     while Instant::now() < deadline {
         if running().is_none() {
@@ -362,8 +465,67 @@ pub fn cli(action: Option<&str>) -> i32 {
             }
         },
         other => {
-            eprintln!("unknown action `{other}` (use: blush web, blush web up, blush web down)");
+            eprintln!("unknown action `{other}` (use: blush web, blush web up, blush web down, blush web password)");
             2
         }
+    }
+}
+
+/// `blush web password [PASSWORD | --generate]`: show, set, or regenerate it.
+pub fn password_cli(value: Option<&str>, generate: bool) -> i32 {
+    let res = match (value, generate) {
+        (Some(_), true) => Err(anyhow!("give a password or --generate, not both")),
+        (Some(p), false) => set_password(p).map(|p| format!("Web password set to: {p}")),
+        (None, true) => generate_password().and_then(|p| set_password(&p)).map(|p| format!("New web password: {p}")),
+        (None, false) => password().map(|p| format!("Web password: {p}")),
+    };
+    match res {
+        Ok(msg) => {
+            println!("{msg}");
+            if value.is_some() || generate {
+                println!("Browsers signed in with the old one will need to sign in again. `blush web` shows the new link.");
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!("error: {e:#}");
+            1
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_round_trips_any_password() {
+        for p in ["hunter22", "with spaces & ; = signs", "ñandú 🦤", "a/b+c?d"] {
+            let k = key(p);
+            assert!(k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'), "{k}");
+            assert_ne!(k, p);
+            assert_eq!(B64.decode(&k).unwrap(), p.as_bytes());
+        }
+    }
+
+    #[test]
+    fn generated_passwords_are_readable() {
+        let a = generate_password().unwrap();
+        let b = generate_password().unwrap();
+        assert_eq!(a.len(), 16);
+        assert_ne!(a, b);
+        assert!(a.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()));
+        assert!(!a.contains(['l', 'o', 'i', '0', '1']));
+    }
+
+    #[test]
+    fn tailnet_name_from_status() {
+        let up = r#"{"BackendState":"Running","Self":{"DNSName":"box.tail1234.ts.net.","HostName":"DESKTOP-X"},"CurrentTailnet":{"MagicDNSEnabled":true}}"#;
+        assert_eq!(parse_tailnet_name(up).as_deref(), Some("box.tail1234.ts.net"));
+        let stopped = up.replace("Running", "Stopped");
+        assert_eq!(parse_tailnet_name(&stopped), None);
+        let no_dns = up.replace("\"MagicDNSEnabled\":true", "\"MagicDNSEnabled\":false");
+        assert_eq!(parse_tailnet_name(&no_dns), None);
+        assert_eq!(parse_tailnet_name("not json"), None);
     }
 }

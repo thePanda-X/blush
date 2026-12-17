@@ -354,11 +354,11 @@ export function power(action: "shutdown" | "cancel") {
   if (!send({ t: "power", action })) toast("Not connected — reconnecting…", "error");
 }
 
-export async function unlock(token: string): Promise<string | null> {
+export async function unlock(password: string): Promise<string | null> {
   const r = await fetch("/api/login", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ token }),
+    body: JSON.stringify({ password }),
     credentials: "same-origin",
   });
   if (r.ok) {

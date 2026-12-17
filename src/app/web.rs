@@ -99,8 +99,12 @@ impl App {
     /// `/web`, `/web up`, `/web down`.
     pub(super) fn web_command(&mut self, args: &str) {
         let action = args.split_whitespace().next().unwrap_or("status").to_string();
+        if action == "password" {
+            self.web_password(args.trim_start().strip_prefix("password").unwrap_or("").trim());
+            return;
+        }
         if !matches!(action.as_str(), "status" | "up" | "start" | "down" | "stop") {
-            self.transcript.notice(Level::Warn, "Usage: /web · /web up · /web down");
+            self.transcript.notice(Level::Warn, "Usage: /web · /web up · /web down · /web password [<new> | generate]");
             return;
         }
         let tx = self.tx.clone();
@@ -121,6 +125,36 @@ impl App {
             };
             let _ = tx.send(AppMsg::WebInfo(msg));
         });
+    }
+
+    /// `/web password`: show it; `/web password generate`: a new random one;
+    /// `/web password <text>`: your own.
+    pub(super) fn web_password(&mut self, arg: &str) {
+        let res = match arg {
+            "" => crate::web::password().map(|p| (p, false)),
+            "generate" | "--generate" => crate::web::generate_password().and_then(|p| crate::web::set_password(&p)).map(|p| (p, true)),
+            p => crate::web::set_password(p).map(|p| (p, true)),
+        };
+        match res {
+            Ok((p, changed)) => {
+                self.config.web.password = p.clone();
+                let text = if changed {
+                    format!(
+                        "Web password set to: {p}
+Browsers signed in with the old one will need to sign in again. /web shows the new link and QR code."
+                    )
+                } else {
+                    format!("Web password: {p}
+/web password <new> sets your own · /web password generate makes a new one.")
+                };
+                self.transcript.notice(Level::Info, text);
+                if changed {
+                    self.toast("Web password changed");
+                }
+            }
+            Err(e) => self.transcript.notice(Level::Error, format!("Couldn't set the web password: {e:#}")),
+        }
+        self.follow = true;
     }
 
     pub(super) fn on_web_info(&mut self, msg: Result<String, String>) {

@@ -1062,6 +1062,12 @@ impl App {
             SettingsItem { key: "timeline", label: "Time Machine", value: onoff(f.timeline), hint: "snapshot files after each turn" },
             SettingsItem { key: "mouse", label: "Mouse capture", value: onoff(ui.mouse), hint: "takes effect next launch" },
             SettingsItem { key: "auto_update", label: "Auto-update", value: onoff(self.config.update.auto), hint: "check GitHub on launch" },
+            SettingsItem {
+                key: "web_password",
+                label: "Web password",
+                value: if self.config.web.password.trim().is_empty() { "not set".into() } else { "••••••••".into() },
+                hint: "Enter generates a new one · /web password <text> sets your own",
+            },
         ]
     }
 
@@ -1143,6 +1149,8 @@ impl App {
                 self.config.update.auto = on;
                 Config::persist(|c| c.update.auto = on);
             }
+            // Left/Right shouldn't throw away a password by accident.
+            "web_password" if dir > 0 => self.web_password("generate"),
             _ => {}
         }
         self.invalidate_all();

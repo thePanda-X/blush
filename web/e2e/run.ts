@@ -162,7 +162,8 @@ async function main() {
   console.log("setup");
   setup();
 
-  let token = "";
+  let token = ""; // the key links carry (base64url of the password)
+  let password = "";
   let lanUrl = "";
   await step("cli: `blush web` reports not running", async () => {
     const r = blush("web");
@@ -173,10 +174,13 @@ async function main() {
     const r = blush("web", "up");
     assert(r.status === 0, `exit ${r.status}: ${r.stderr}`);
     writeFileSync(join(OUT, "cli-web-up.txt"), r.stdout);
-    const urls = [...r.stdout.matchAll(/http:\/\/[^\s]+\?token=(\w+)/g)];
+    const urls = [...r.stdout.matchAll(/http:\/\/[^\s]+\?k=([\w-]+)/g)];
     assert(urls.length > 0, "no URL printed");
     token = urls[0][1];
     lanUrl = urls[0][0];
+    password = r.stdout.match(/Password: (\S+)/)?.[1] ?? "";
+    assert(password !== "" && !r.stdout.includes(`k=${password}`), "password missing, or in the link in plain text");
+    assert(Buffer.from(token, "base64url").toString() === password, "link key isn't the encoded password");
     assert(r.stdout.includes("█"), "no QR code");
   });
   await step("cli: `blush web up` again says already running", async () => {
@@ -209,18 +213,22 @@ async function main() {
   page.on("pageerror", (e) => consoleErrors.push(String(e)));
   page.on("console", (m) => m.type() === "error" && consoleErrors.push(m.text()));
 
-  await step("locked without a token", async () => {
+  await step("locked without a password", async () => {
     await page.goto(base);
     await page.getByRole("form", { name: "Unlock" }).waitFor();
     await shot(page, "desktop-01-locked");
   });
-  await step("wrong token is refused", async () => {
-    await page.getByLabel("Token").fill("nope");
+  await step("wrong password is refused", async () => {
+    await page.getByLabel("Password").fill("nope");
     await page.getByRole("button", { name: "Unlock" }).click();
     await page.getByText("doesn't match").waitFor();
   });
-  await step("pasting the link unlocks", async () => {
-    await page.getByLabel("Token").fill(`${base}/?token=${token}`);
+  await step("pasting the link is accepted", async () => {
+    const r = await fetch(`${base}/api/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password: `${base}/?k=${token}` }) });
+    assert(r.status === 200, `status ${r.status}`);
+  });
+  await step("typing the password unlocks", async () => {
+    await page.getByLabel("Password").fill(password);
     await page.getByRole("button", { name: "Unlock" }).click();
     await page.getByText("◆ blush").first().waitFor();
   });
@@ -606,7 +614,7 @@ async function main() {
 
   await step("phone: the printed LAN link unlocks and redirects", async () => {
     await mp.goto(lanUrl);
-    await mp.waitForURL((u) => !u.search.includes("token"));
+    await mp.waitForURL((u) => !u.search.includes("k="));
     await mp.locator("[data-host]").first().waitFor();
     await shot(mp, "pixel8-01-list");
   });

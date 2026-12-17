@@ -538,7 +538,7 @@ pub const LOCAL_COMMANDS: &[(&str, &str)] = &[
     ("thinking", "Show / hide thinking blocks"),
     ("timestamps", "Timestamps: on · minimal · off"),
     ("restart", "Restart the Claude Code agent"),
-    ("web", "Web companion: /web (status) · /web up · /web down"),
+    ("web", "Web companion: /web (status) · /web up · /web down · /web password"),
     ("login", "Sign in to Claude Code (claude auth login)"),
     ("config", "Open settings (and show the config file)"),
     ("shortcuts", "Keyboard shortcuts"),

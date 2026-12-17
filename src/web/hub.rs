@@ -56,8 +56,16 @@ struct HubState {
     next_client: u64,
 }
 
+/// The web password, reread whenever config.toml changes so a new one
+/// applies without restarting the server.
+struct Secret {
+    stamp: Option<std::time::SystemTime>,
+    password: String,
+    key: String,
+}
+
 pub struct Hub {
-    token: String,
+    secret: Mutex<Secret>,
     config: Config,
     state: Mutex<HubState>,
     shutdown: Notify,
@@ -84,12 +92,45 @@ fn cookie_token(headers: &HeaderMap) -> Option<String> {
 }
 
 impl Hub {
+    /// The current (password, key).
+    fn secret(&self) -> (String, String) {
+        let stamp = std::fs::metadata(crate::config::config_path()).and_then(|m| m.modified()).ok();
+        let mut sec = self.secret.lock().unwrap();
+        if stamp != sec.stamp {
+            if let Ok(p) = super::password() {
+                sec.key = super::key(&p);
+                sec.password = p;
+            }
+            sec.stamp = stamp;
+        }
+        (sec.password.clone(), sec.key.clone())
+    }
+
+    /// Whether `t` is the password, or the key a link or cookie carries.
+    fn accepts(&self, t: &str) -> bool {
+        let (password, key) = self.secret();
+        let t = t.trim();
+        !t.is_empty() && (same(t, &key) || same(t, &password))
+    }
+
     fn authed(&self, headers: &HeaderMap, query: Option<&str>) -> bool {
         let header_tok = headers.get("x-blush-token").and_then(|v| v.to_str().ok()).map(str::to_owned);
-        [cookie_token(headers), header_tok, query.map(str::to_owned)]
-            .into_iter()
-            .flatten()
-            .any(|t| same(&t, &self.token))
+        [cookie_token(headers), header_tok, query.map(str::to_owned)].into_iter().flatten().any(|t| self.accepts(&t))
+    }
+
+    /// What someone typed or pasted into the sign-in form: the password, or
+    /// a link (or bare key) from `blush web`.
+    fn accepts_login(&self, input: &str) -> bool {
+        let input = input.trim();
+        if self.accepts(input) {
+            return true;
+        }
+        let query = input.split_once('?').map_or(input, |(_, q)| q);
+        query.split(['&', '#']).any(|kv| match kv.split_once('=') {
+            Some(("k", k)) => self.accepts(k),
+            Some(("token", t)) => self.accepts(t),
+            _ => false,
+        })
     }
 
     fn summary(id: &str, h: &Host) -> Value {
@@ -576,7 +617,16 @@ fn palettes() -> Value {
 
 #[derive(serde::Deserialize)]
 struct TokenQuery {
+    /// The key (base64 password), as links carry it.
+    k: Option<String>,
+    /// The bare password, as links from older versions carried it.
     token: Option<String>,
+}
+
+impl TokenQuery {
+    fn credential(&self) -> Option<&str> {
+        self.k.as_deref().or(self.token.as_deref())
+    }
 }
 
 fn is_loopback(addr: &SocketAddr) -> bool {
@@ -603,22 +653,23 @@ async fn me(State(hub): State<Shared>, headers: HeaderMap) -> Response {
     }
 }
 
-fn cookie_header(token: &str) -> HeaderValue {
-    HeaderValue::from_str(&format!("{COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000")).unwrap()
+/// The sign-in cookie carries the key (base64url, so any password fits in a cookie).
+fn cookie_header(key: &str) -> HeaderValue {
+    HeaderValue::from_str(&format!("{COOKIE}={key}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000")).unwrap()
 }
 
 async fn login(State(hub): State<Shared>, Json(body): Json<Value>) -> Response {
-    let t = s(&body, "token");
-    let t = t.trim();
-    // Accept a pasted link as well as the bare token.
-    let t = t.rsplit("token=").next().unwrap_or(t).split('&').next().unwrap_or(t).trim();
-    if same(t, &hub.token) {
+    let input = match s(&body, "password") {
+        p if p.is_empty() => s(&body, "token"),
+        p => p,
+    };
+    if hub.accepts_login(&input) {
         let mut res = Json(json!({"ok": true})).into_response();
-        res.headers_mut().insert(header::SET_COOKIE, cookie_header(&hub.token));
+        res.headers_mut().insert(header::SET_COOKIE, cookie_header(&hub.secret().1));
         res
     } else {
         tokio::time::sleep(Duration::from_millis(400)).await;
-        (StatusCode::UNAUTHORIZED, Json(json!({"ok": false, "error": "That token doesn't match"}))).into_response()
+        (StatusCode::UNAUTHORIZED, Json(json!({"ok": false, "error": "That password doesn't match"}))).into_response()
     }
 }
 
@@ -728,7 +779,7 @@ async fn host_ws(
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
-    if !is_loopback(&addr) || !hub.authed(&headers, q.token.as_deref()) {
+    if !is_loopback(&addr) || !hub.authed(&headers, q.credential()) {
         return StatusCode::FORBIDDEN.into_response();
     }
     ws.max_message_size(256 << 20).on_upgrade(move |socket| host_conn(hub, socket))
@@ -771,7 +822,7 @@ async fn host_conn(hub: Shared, socket: WebSocket) {
 }
 
 async fn browser_ws(State(hub): State<Shared>, Query(q): Query<TokenQuery>, headers: HeaderMap, ws: WebSocketUpgrade) -> Response {
-    if !hub.authed(&headers, q.token.as_deref()) {
+    if !hub.authed(&headers, q.credential()) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     // Refuse pages from other sites (cross-site WebSocket hijacking).
@@ -834,17 +885,17 @@ async fn static_file(State(hub): State<Shared>, method: Method, uri: Uri, header
     if method != Method::GET && method != Method::HEAD {
         return StatusCode::METHOD_NOT_ALLOWED.into_response();
     }
-    // `/?token=…`: remember the token in a cookie and drop it from the URL.
+    // `/?k=…` (or an older `/?token=…`): remember it in a cookie and drop it from the URL.
     if let Some(q) = uri.query() {
-        if let Some(t) = q.split('&').find_map(|kv| kv.strip_prefix("token=")) {
+        if let Some(t) = q.split('&').find_map(|kv| kv.strip_prefix("k=").or_else(|| kv.strip_prefix("token="))) {
             let mut res = Response::builder()
                 .status(StatusCode::SEE_OTHER)
                 .header(header::LOCATION, uri.path())
                 .header(header::CACHE_CONTROL, "no-store")
                 .body(Body::empty())
                 .unwrap();
-            if same(t, &hub.token) {
-                res.headers_mut().insert(header::SET_COOKIE, cookie_header(&hub.token));
+            if hub.accepts(t) {
+                res.headers_mut().insert(header::SET_COOKIE, cookie_header(&hub.secret().1));
             }
             return res;
         }
@@ -879,14 +930,18 @@ async fn static_file(State(hub): State<Shared>, method: Method, uri: Uri, header
 
 /// Run the hub until `blush web down` (or Ctrl+C).
 pub async fn serve(config: Config) -> Result<()> {
-    let token = super::token()?;
+    let password = super::password()?;
     let bind = config.web.bind.clone();
     let port = config.web.port;
     let listener = tokio::net::TcpListener::bind((bind.as_str(), port))
         .await
         .with_context(|| format!("couldn't listen on {bind}:{port} (set web.port in config.toml to use another port)"))?;
     let hub: Shared = Arc::new(Hub {
-        token,
+        secret: Mutex::new(Secret {
+            stamp: std::fs::metadata(crate::config::config_path()).and_then(|m| m.modified()).ok(),
+            key: super::key(&password),
+            password,
+        }),
         config,
         state: Mutex::new(HubState::default()),
         shutdown: Notify::new(),

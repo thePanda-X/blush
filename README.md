@@ -171,9 +171,24 @@ blush web down     # stop it, along with any sessions it opened
 - **The same look.** The web app uses blush's themes, which follow `ui.theme` by default, and
   you can pick another one per browser.
 
-The first link `blush web up` prints carries an access token. Opening it stores the token in a
-cookie, so you can bookmark the plain address afterwards. The token lives in
-`~/.blush/web/token`; delete that file and restart the server to revoke every browser.
+Each machine has its own web password, set with `web.password`. If you leave it empty, blush
+generates one the first time the server starts. To open a machine, browse to its address and
+enter the password. Or use the link (or QR code) `blush web up` prints: the link carries the
+password base64-encoded, so it isn't readable at a glance. This is encoding, not encryption.
+Once you open the link, the password is kept in a cookie, so you can bookmark the plain address.
+
+When Tailscale is running with MagicDNS, the first link and the QR code use this machine's
+tailnet name (`box.tail1234.ts.net`). Without it, they use the Tailscale IP, then LAN addresses.
+
+```sh
+blush web password              # show it
+blush web password <new>        # set your own (at least 4 characters)
+blush web password --generate   # replace it with a random one
+```
+
+`/web password` does the same from the TUI, and the **Web password** row in Settings (F2)
+generates a new one. A running server switches to the new password straight away, and
+browsers signed in with the old one have to sign in again.
 
 > **Security.** Anyone with the link can run Claude Code on this computer, with your
 > permissions. The server listens on your local network over plain HTTP. Use it on a network
@@ -187,6 +202,7 @@ bind = "0.0.0.0"     # "127.0.0.1" keeps it to this machine
 share = true         # share running TUI sessions while the server is up
 keep_awake = true    # keep the computer from sleeping while the server runs
 power = true         # show a button that shuts the computer down
+password = ""        # what browsers sign in with; empty = generate one
 ```
 
 ## Keyboard & mouse
@@ -251,7 +267,7 @@ power = true         # show a button that shuts the computer down
 | `/timestamps [on\|minimal\|off]` | Clock times on every entry, on prompts only, or nowhere. No argument toggles |
 | `/density [detailed\|balanced\|diff\|grouped]` | How much of each tool call shows (see [Density](#density)). No argument opens a chooser |
 | `/restart` | Restart the agent process |
-| `/web` · `/web up` · `/web down` | Web companion status, start, stop (see [blush web](#blush-web)) |
+| `/web` · `/web up` · `/web down` · `/web password` | Web companion status, start, stop, password (see [blush web](#blush-web)) |
 | `/login` | Run `claude auth login` without leaving blush |
 | `/settings` (`/config`) | Open the settings modal (`F2`) |
 | `/shortcuts` (`/help`, `/keys`) | Show the shortcut overlay |
@@ -515,6 +531,7 @@ bind = "0.0.0.0"      # "127.0.0.1" keeps it on this machine
 share = true          # share running TUI sessions with the web
 keep_awake = true     # don't let the computer sleep while blush web runs
 power = true          # allow shutting the computer down from the web
+password = ""         # what browsers sign in with; empty = generate one (blush web password)
 
 [update]
 auto = true                  # check GitHub on launch and self-update
@@ -536,7 +553,7 @@ branch = "main"
 | `~/.blush/adapter/` | The npm install of the ACP adapter that blush manages |
 | `~/.blush/src/` | The source checkout that self-updates build from |
 | `~/.blush/logs/update.log` | Output from failed self-updates |
-| `~/.blush/web/` | blush web: the access token and the running server's port and pid |
+| `~/.blush/web/` | blush web: the running server's port and pid (and the old access token, adopted as the password) |
 | `~/.blush/logs/web.log` | blush web server and web-opened session logs |
 
 ### About bypass mode

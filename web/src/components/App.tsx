@@ -82,14 +82,14 @@ function Toasts() {
 }
 
 function Login() {
-  const [token, setToken] = useState("");
+  const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!token.trim()) return;
+    if (!password.trim()) return;
     setBusy(true);
-    setError(await unlock(token).catch(() => "Couldn't reach the server"));
+    setError(await unlock(password).catch(() => "Couldn't reach the server"));
     setBusy(false);
   };
   return (
@@ -97,21 +97,23 @@ function Login() {
       <form onSubmit={submit} className="w-full max-w-sm rounded-xl border border-line bg-raised p-5" aria-label="Unlock">
         <div className="text-lg font-bold text-accent">◆ blush web</div>
         <p className="mt-2 text-muted">
-          Open the link printed by <span className="text-cmd">blush web up</span>, or paste it (or its token) here.
+          Enter this machine's web password (<span className="text-cmd">blush web password</span> shows it), or open
+          the link <span className="text-cmd">blush web up</span> prints.
         </p>
         <input
-          value={token}
-          onChange={(e) => setToken(e.target.value)}
-          placeholder="token or link"
+          type="password"
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          placeholder="password"
           className="mt-4 h-10 w-full rounded-md border border-line bg-bg px-3 text-fg outline-none focus:border-accent"
           autoComplete="off"
           autoCapitalize="off"
           spellCheck={false}
-          aria-label="Token"
+          aria-label="Password"
           autoFocus
         />
         {error && <div className="mt-2 text-bad">✗ {error}</div>}
-        <Button type="submit" variant="primary" className="mt-4 w-full" disabled={busy || !token.trim()}>
+        <Button type="submit" variant="primary" className="mt-4 w-full" disabled={busy || !password.trim()}>
           {busy ? "Checking…" : "Unlock"}
         </Button>
       </form>
