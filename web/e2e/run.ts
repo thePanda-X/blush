@@ -666,7 +666,7 @@ async function main() {
 
   await step("phone: stop button", async () => {
     await sendPrompt(mp, "slow phone");
-    await mp.getByText("tick 1", { exact: true }).waitFor();
+    await mp.waitForFunction(() => [...document.querySelectorAll(".md")].some((m) => m.textContent?.includes("tick 1")));
     await shot(mp, "pixel8-07-responding");
     await mp.getByRole("button", { name: "stop" }).tap();
     await waitIdle(mp);
