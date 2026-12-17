@@ -15,7 +15,7 @@ export function ShutdownDialog({ open, onOpenChange }: { open: boolean; onOpenCh
       <AlertDialog.Portal>
         <AlertDialog.Overlay className="overlay" />
         <AlertDialog.Content className="dialog">
-          <AlertDialog.Title className="flex items-center gap-2 font-bold text-fg">
+          <AlertDialog.Title className="flex items-center gap-2 font-medium text-fg">
             <Power size={16} className="text-bad" /> Shut down {machine || "this computer"}?
           </AlertDialog.Title>
           <AlertDialog.Description className="mt-2 text-muted">
@@ -47,7 +47,7 @@ export function ShutdownBanner() {
   const left = Math.max(0, Math.ceil((at - now) / 1000));
   return (
     <div className="fixed right-0 bottom-0 left-0 z-40 flex justify-center px-3" style={{ paddingBottom: "max(0.75rem, env(safe-area-inset-bottom))" }}>
-      <div className="flex items-center gap-3 rounded-lg border border-bad/50 bg-raised px-3 py-2 shadow-lg" role="alert" data-shutdown>
+      <div className="flex items-center gap-3 rounded-lg border border-bad/50 bg-raised px-3 py-2 shadow-md" role="alert" data-shutdown>
         <Power size={15} className="shrink-0 text-bad" />
         <span className="text-fg2">
           {left > 0 ? `${machine || "This computer"} shuts down in ${left}s` : `Shutting ${machine || "the computer"} down…`}

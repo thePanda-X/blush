@@ -8,6 +8,7 @@ import type { Status } from "../lib/types";
 import { Button, cx, Menu, MenuChoice, MenuContent, MenuLabel, MenuSep, MenuTrigger } from "./ui";
 
 const HISTORY_KEY = "blush.history";
+const FIELD_SIZING = typeof CSS !== "undefined" && CSS.supports("field-sizing", "content");
 const loadHistory = (): string[] => {
   try {
     return JSON.parse(localStorage.getItem(HISTORY_KEY) ?? "[]");
@@ -21,7 +22,7 @@ export function StatusRow({ st }: { st: Status }) {
   if (st.conn === "starting")
     return (
       <Row>
-        <span className="animate-pulse-soft text-accent">⁙</span>
+        <span className="inline-block animate-pulse-soft text-accent">⁙</span>
         <span className="text-fg2">{st.connMessage || "Starting…"}</span>
       </Row>
     );
@@ -29,21 +30,21 @@ export function StatusRow({ st }: { st: Status }) {
     return (
       <Row>
         <span className="text-bad">✗</span>
-        <span className="min-w-0 flex-1 truncate text-bad">{st.conn === "exited" ? "Claude Code exited — send /restart" : st.connMessage}</span>
+        <span className="min-w-0 flex-1 truncate text-bad">{st.conn === "exited" ? "Claude Code exited, send /restart" : st.connMessage}</span>
       </Row>
     );
   if (st.responding) {
     const label = st.cancelling ? "Stopping…" : st.permissions.length || st.question ? "Waiting for you…" : "Responding…";
     return (
       <Row>
-        <span className="animate-pulse-soft text-accent">⁙</span>
+        <span className="inline-block animate-pulse-soft text-accent">⁙</span>
         <span className="text-fg2" data-status="responding">
           {label}
         </span>
         {st.turnStartedAt && <span className="text-muted">{elapsed(now - st.turnStartedAt)}</span>}
-        {st.turnTag && <span className="text-accent/60">{st.turnTag}</span>}
+        {st.turnTag && <span className="text-muted">{st.turnTag}</span>}
         <span className="flex-1" />
-        <Button size="sm" variant="ghost" className="!h-7 text-bad hover:!text-bad" onClick={() => command({ t: "cancel" })} disabled={st.cancelling}>
+        <Button size="sm" variant="ghost" className="text-bad hover:!text-bad" onClick={() => command({ t: "cancel" })} disabled={st.cancelling}>
           <Square size={11} fill="currentColor" /> stop
         </Button>
       </Row>
@@ -52,15 +53,15 @@ export function StatusRow({ st }: { st: Status }) {
   if (st.queuePaused && st.queue.length)
     return (
       <Row>
-        <span className="text-warn">⏸</span>
+        <span className="text-warn">⏸︎</span>
         <span className="text-fg2">
           {st.queue.length} queued prompt{st.queue.length === 1 ? "" : "s"} on hold
         </span>
         <span className="flex-1" />
-        <Button size="sm" variant="ghost" className="!h-7 text-accent" onClick={() => command({ t: "queue", action: "resume" })}>
+        <Button size="sm" variant="ghost" className="text-accent" onClick={() => command({ t: "queue", action: "resume" })}>
           send
         </Button>
-        <Button size="sm" variant="ghost" className="!h-7 text-bad" onClick={() => command({ t: "queue", action: "drop" })}>
+        <Button size="sm" variant="ghost" className="text-bad" onClick={() => command({ t: "queue", action: "drop" })}>
           drop
         </Button>
       </Row>
@@ -93,7 +94,7 @@ function ModelMenu({ st }: { st: Status }) {
   return (
     <Menu>
       <MenuTrigger asChild>
-        <button className="flex min-w-0 items-center gap-1 truncate rounded px-1 text-model hover:bg-hover" data-menu="model">
+        <button className="flex h-8 min-w-0 items-center gap-1 truncate rounded-md px-2 text-model hover:bg-hover" data-menu="model">
           <span className="truncate">{st.modelLabel}</span>
           <ChevronDown size={12} className="shrink-0 opacity-60" />
         </button>
@@ -151,7 +152,7 @@ function ModeMenu({ st }: { st: Status }) {
   return (
     <Menu>
       <MenuTrigger asChild>
-        <button className="flex shrink-0 items-center gap-1 rounded px-1 text-fg2 hover:bg-hover" data-menu="mode">
+        <button className="flex h-8 shrink-0 items-center gap-1 rounded-md px-2 text-fg2 hover:bg-hover" data-menu="mode">
           {shortMode(st.mode)}
           <ChevronDown size={12} className="opacity-60" />
         </button>
@@ -182,7 +183,9 @@ export function Composer({ st, hostId }: { st: Status; hostId: string }) {
 
   useLayoutEffect(() => {
     const el = ref.current;
-    if (!el) return;
+    // Where CSS can size the box to its text, measuring on every keystroke
+    // (a forced layout of the whole page) isn't needed.
+    if (!el || FIELD_SIZING) return;
     el.style.height = "0px";
     el.style.height = `${Math.min(el.scrollHeight, Math.round(window.innerHeight * 0.4))}px`;
   }, [text]);
@@ -279,9 +282,9 @@ export function Composer({ st, hostId }: { st: Status; hostId: string }) {
           ))}
         </ul>
       )}
-      <div className={cx("rounded-xl border bg-bg transition-colors focus-within:border-line-active", shell ? "border-cmd/60" : "border-line")}>
-        <div className="flex items-start gap-2 px-3 pt-2.5">
-          <span className={cx("pt-px font-bold select-none", shell ? "text-cmd" : "text-accent")}>{shell ? "!" : "❯"}</span>
+      <div className={cx("rounded-[14px] border bg-bg transition-colors focus-within:border-line-active", shell ? "border-cmd/60" : "border-line")}>
+        <div className="flex items-start gap-2 px-3 pt-3">
+          <span className={cx("select-none", shell ? "text-cmd" : "text-accent")}>{shell ? "!" : "❯"}</span>
           <textarea
             ref={ref}
             value={text}
@@ -292,7 +295,7 @@ export function Composer({ st, hostId }: { st: Status; hostId: string }) {
             onKeyDown={onKey}
             rows={1}
             placeholder={st.responding ? "Queue a follow-up…" : touch ? "Message Claude…" : "Message Claude…  (/ for commands, ! for shell)"}
-            className="max-h-[40vh] min-h-[1.55em] flex-1 resize-none bg-transparent text-fg outline-none placeholder:text-dim"
+            className="field-sizing-content max-h-[40dvh] min-h-[1.55em] flex-1 resize-none bg-transparent text-fg outline-none placeholder:text-dim"
             enterKeyHint={touch ? "enter" : "send"}
             aria-label="Prompt"
             autoComplete="off"
@@ -317,7 +320,7 @@ export function Composer({ st, hostId }: { st: Status; hostId: string }) {
             disabled={!text.trim() && !st.queuePaused}
             aria-label={st.responding ? "Queue prompt" : "Send"}
             title={st.responding ? "Queue (sends when Claude finishes)" : "Send"}
-            className="ml-1 flex size-8 shrink-0 items-center justify-center rounded-lg bg-accent text-bg transition hover:brightness-110 disabled:bg-raised disabled:text-dim"
+            className="ml-1 flex size-9 shrink-0 items-center justify-center rounded-md bg-accent text-bg transition-colors hover:brightness-110 active:scale-95 disabled:bg-raised disabled:text-dim"
             data-send
           >
             <ArrowUp size={17} strokeWidth={2.5} />

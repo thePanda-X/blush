@@ -61,9 +61,20 @@ let state: State = {
 };
 
 const listeners = new Set<() => void>();
+// A streaming reply arrives as many small messages; React hears about them
+// once per frame, so a phone renders at most one transcript update a frame.
+let notifyQueued = false;
+function flush() {
+  notifyQueued = false;
+  for (const l of listeners) l();
+}
 function set(patch: Partial<State> | ((s: State) => Partial<State>)) {
   state = { ...state, ...(typeof patch === "function" ? patch(state) : patch) };
-  for (const l of listeners) l();
+  if (notifyQueued) return;
+  notifyQueued = true;
+  // Frames don't run in a background tab; don't hold updates until it's back.
+  if (typeof document !== "undefined" && document.visibilityState === "visible") requestAnimationFrame(flush);
+  else setTimeout(flush, 0);
 }
 export const getState = () => state;
 export function useStore<T>(pick: (s: State) => T): T {
@@ -214,13 +225,17 @@ function onMessage(m: any) {
       const s = state.session;
       if (!s || s.hostId !== m.hostId) break;
       const entries = new Map(s.entries);
-      // New uids append, unless an `order` already placed them.
-      const known = new Set(s.order);
+      // New uids append, unless an `order` already placed them. Most upserts
+      // only touch known entries, so the order lookup is built on demand.
+      let known: Set<number> | null = null;
       const added: number[] = [];
       for (const e of m.entries as Entry[]) {
-        if (!known.has(e.uid)) {
-          known.add(e.uid);
-          added.push(e.uid);
+        if (!entries.has(e.uid)) {
+          known ??= new Set(s.order);
+          if (!known.has(e.uid)) {
+            known.add(e.uid);
+            added.push(e.uid);
+          }
         }
         entries.set(e.uid, e);
       }
@@ -317,7 +332,7 @@ export function command(cmd: object) {
   const id = state.attached;
   if (!id) return false;
   const ok = send({ t: "cmd", hostId: id, cmd });
-  if (!ok) toast("Not connected — reconnecting…", "error");
+  if (!ok) toast("Not connected, reconnecting…", "error");
   return ok;
 }
 
@@ -351,7 +366,7 @@ export function closeSession(hostId: string) {
 
 /** Shut the computer down after the server's grace period, or call that off. */
 export function power(action: "shutdown" | "cancel") {
-  if (!send({ t: "power", action })) toast("Not connected — reconnecting…", "error");
+  if (!send({ t: "power", action })) toast("Not connected, reconnecting…", "error");
 }
 
 export async function unlock(password: string): Promise<string | null> {

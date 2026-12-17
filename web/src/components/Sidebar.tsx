@@ -46,12 +46,12 @@ function HostRow({ h, active }: { h: HostSummary; active: boolean }) {
     <button
       onClick={() => attach(h.hostId)}
       className={cx(
-        "group flex w-full items-start gap-2 rounded-md border-l-2 px-2 py-2 text-left transition-colors",
-        active ? "border-accent bg-raised" : "border-transparent hover:bg-hover",
+        "group flex w-full items-start gap-2 rounded-md px-2 py-2 text-left transition-colors",
+        active ? "bg-raised shadow-[inset_0_0_0_1px_var(--border)]" : "hover:bg-hover",
       )}
       data-host={h.hostId}
     >
-      <span className={cx("w-[1.1em] shrink-0 text-center font-bold", glyphColor)}>{glyph}</span>
+      <span className={cx("w-[1.1em] shrink-0 text-center", glyphColor)}>{glyph}</span>
       <span className="min-w-0 flex-1">
         <span className="flex items-center gap-2">
           <span className={cx("min-w-0 flex-1 truncate", active ? "text-fg" : "text-fg2")}>{h.title || (h.pending ? "Starting…" : "New session")}</span>
@@ -59,7 +59,7 @@ function HostRow({ h, active }: { h: HostSummary; active: boolean }) {
         </span>
         <span className="mt-0.5 flex min-w-0 items-center gap-2 text-[0.85em] text-muted">
           <span className="truncate">{h.cwdLabel}</span>
-          {h.git && <span className="shrink-0 truncate text-accent/60">{h.git.split(":").pop()}</span>}
+          {h.git && <span className="shrink-0 truncate text-soft">{h.git.split(":").pop()}</span>}
         </span>
         <span className="mt-0.5 block truncate text-[0.82em] text-dim">
           {h.attention > 0
@@ -94,7 +94,7 @@ function HistoryRow({ item }: { item: HistoryItem }) {
       className="flex w-full items-start gap-2 rounded-md px-2 py-2 text-left transition-colors hover:bg-hover disabled:opacity-60"
       data-history={item.sessionId}
     >
-      <span className={cx("w-[1.1em] shrink-0 text-center text-dim", busy && "animate-pulse-soft text-accent")}>◇</span>
+      <span className={cx("w-[1.1em] shrink-0 text-center", busy ? "text-accent" : "text-dim")}>{busy ? "◆" : "◇"}</span>
       <span className="min-w-0 flex-1">
         <span className="block truncate text-fg2">{item.title || "Untitled session"}</span>
         <span className="mt-0.5 flex items-center gap-2 text-[0.85em] text-muted">
@@ -143,7 +143,7 @@ export function NewSessionDialog({ open, onOpenChange }: { open: boolean; onOpen
         <Dialog.Overlay className="overlay" />
         <Dialog.Content className="dialog" aria-describedby="new-desc">
           <div className="flex items-start justify-between gap-3">
-            <Dialog.Title className="font-bold text-fg">
+            <Dialog.Title className="font-medium text-fg">
               <span className="text-accent">◆</span> New session
             </Dialog.Title>
             <Dialog.Close asChild>
@@ -233,7 +233,7 @@ export function Sidebar() {
   return (
     <div className="flex h-full flex-col">
       <div className="flex items-center gap-2 px-4 pt-3 pb-2" style={{ paddingTop: "max(0.75rem, env(safe-area-inset-top))" }}>
-        <span className="text-lg font-bold text-accent">◆ blush</span>
+        <span className="text-lg font-semibold text-accent">◆ blush</span>
         <span className="text-muted">web</span>
         <LinkDot />
         <span className="flex-1" />
@@ -264,7 +264,7 @@ export function Sidebar() {
           }
         >
           {history.error && <div className="px-3 py-2 text-[0.9em] text-bad">✗ {history.error}</div>}
-          {!history.loaded && history.loading && <div className="px-3 py-2 text-muted animate-pulse-soft">Loading…</div>}
+          {!history.loaded && history.loading && <div className="px-3 py-2 text-muted">Loading…</div>}
           {history.loaded && recent.length === 0 && !history.error && <div className="px-3 py-2 text-[0.9em] text-muted">Nothing else yet.</div>}
           {recent.map((i) => (
             <HistoryRow key={i.sessionId} item={i} />
@@ -277,7 +277,7 @@ export function Sidebar() {
         </Section>
       </div>
 
-      <div className="flex items-center gap-1 border-t border-line px-2 py-1.5" style={{ paddingBottom: "max(0.375rem, env(safe-area-inset-bottom))" }}>
+      <div className="flex items-center gap-1 border-t border-line px-2 py-1" style={{ paddingBottom: "max(0.25rem, env(safe-area-inset-bottom))" }}>
         <Menu>
           <MenuTrigger asChild>
             <Button variant="ghost" size="sm" data-action="theme">

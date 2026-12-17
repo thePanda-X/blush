@@ -75,6 +75,8 @@ DOMPurify.addHook("afterSanitizeAttributes", (node) => {
   }
 });
 
+// Keyed by the whole source. A streaming reply puts every prefix of itself
+// in here, so keep it small: it's for remounts, not for history.
 const cache = new Map<string, string>();
 
 export function renderMarkdown(src: string): string {
@@ -85,10 +87,9 @@ export function renderMarkdown(src: string): string {
     FORBID_TAGS: ["style", "form", "input", "textarea", "select", "button", "iframe"],
     ALLOWED_URI_REGEXP: /^(?:https?|mailto|file):/i,
   });
-  const out = html;
-  if (cache.size > 400) cache.clear();
-  cache.set(src, out);
-  return out;
+  if (cache.size >= 48) cache.delete(cache.keys().next().value!);
+  cache.set(src, html);
+  return html;
 }
 
 export function highlight(code: string, lang?: string): string {

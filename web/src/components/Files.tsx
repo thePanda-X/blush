@@ -31,6 +31,7 @@ const IMAGE = /\.(png|jpe?g|gif|webp|bmp|ico|avif|svg)$/i;
 const VIDEO = /\.(mp4|webm)$/i;
 const BINARY = /\.(pdf|zip|gz|tgz|7z|rar|exe|dll|so|dylib|bin|o|a|lib|class|jar|wasm|woff2?|ttf|otf|mp3|wav|ogg|flac|mov|mkv|avi|psd|xlsx?|docx?|pptx?|sqlite|db)$/i;
 const MAX_TEXT = 2 * 1024 * 1024;
+const MAX_HIGHLIGHT = 192 * 1024;
 const ICON_LINK = "inline-flex size-9 shrink-0 items-center justify-center rounded-md text-soft transition-colors hover:bg-hover hover:text-fg";
 
 const q = (hostId: string, path: string, extra = "") =>
@@ -57,7 +58,7 @@ export function FilesDialog({ open, onOpenChange, hostId, rootLabel }: { open: b
         <Dialog.Overlay className="overlay" />
         <Dialog.Content className="files-panel" aria-describedby={undefined} data-files>
           <header className="flex shrink-0 items-center gap-1 border-b border-line px-2 py-1.5" style={{ paddingTop: "max(0.375rem, env(safe-area-inset-top))" }}>
-            <Dialog.Title className="min-w-0 flex-1 truncate px-2 font-bold text-fg">
+            <Dialog.Title className="min-w-0 flex-1 truncate px-2 font-medium text-fg">
               <span className="text-accent">◆</span> Files <span className="font-normal text-muted">· {rootLabel}</span>
             </Dialog.Title>
             <IconButton label="Refresh" onClick={() => { setNonce((n) => n + 1); if (picked) setPicked({ ...picked, at: Date.now() }); }} data-action="files-refresh">
@@ -129,7 +130,7 @@ function RecentList({ hostId, current, onPick }: { hostId: string; current?: str
     );
   }, [hostId]);
   if (error) return <div className="px-3 py-2 text-bad">✗ {error}</div>;
-  if (!files) return <div className="px-3 py-2 text-muted animate-pulse-soft">Looking…</div>;
+  if (!files) return <div className="px-3 py-2 text-muted">Looking…</div>;
   if (!files.length) return <div className="px-3 py-2 text-muted">No files here.</div>;
   return (
     <>
@@ -178,7 +179,7 @@ function Tree({ hostId, current, onPick }: { hostId: string; current?: string; o
   };
   const render = (path: string, depth: number): React.ReactNode => {
     const entries = dirs.get(path);
-    if (entries === undefined) return <div className="py-1 text-muted animate-pulse-soft" style={{ paddingLeft: `${0.5 + depth * 0.9}rem` }}>…</div>;
+    if (entries === undefined) return <div className="py-1 text-muted" style={{ paddingLeft: `${0.5 + depth * 0.9}rem` }}>…</div>;
     if (typeof entries === "string") return <div className="py-1 text-bad" style={{ paddingLeft: `${0.5 + depth * 0.9}rem` }}>✗ {entries}</div>;
     if (!entries.length && depth > 0) return <div className="py-1 text-dim" style={{ paddingLeft: `${0.5 + depth * 0.9}rem` }}>empty</div>;
     return entries.map((e) => {
@@ -196,7 +197,7 @@ function Tree({ hostId, current, onPick }: { hostId: string; current?: string; o
         <div key={p}>
           <Row depth={depth} onClick={() => toggle(p)} title={p}>
             {isOpen ? <ChevronDown size={14} className="shrink-0 text-muted" /> : <ChevronRight size={14} className="shrink-0 text-muted" />}
-            <Folder size={14} className={cx("shrink-0", e.skip ? "text-dim" : "text-accent/70")} />
+            <Folder size={14} className={cx("shrink-0", e.skip ? "text-dim" : "text-soft")} />
             <span className={cx("min-w-0 flex-1 truncate", e.skip && "text-muted")}>{e.name}</span>
           </Row>
           {isOpen && render(p, depth + 1)}
@@ -234,7 +235,9 @@ function Viewer({ hostId, file, onBack }: { hostId: string; file: Picked; onBack
         if (head.includes(0)) return live && setBody({ kind: "binary" });
         const text = new TextDecoder().decode(buf);
         const lang = langOf(name) ?? (name.toLowerCase() === "makefile" ? "makefile" : undefined);
-        if (live) setBody({ kind: "text", html: highlight(text, lang), lines: text.split("\n").length });
+        // Past MAX_HIGHLIGHT it's plain text: highlighting would freeze a phone.
+        const hl = buf.byteLength <= MAX_HIGHLIGHT ? lang : undefined;
+        if (live) setBody({ kind: "text", html: highlight(text, hl), lines: text.split("\n").length });
       })
       .catch((e: Error) => live && setBody({ kind: "error", message: e.message }));
     return () => {
@@ -276,7 +279,7 @@ function Viewer({ hostId, file, onBack }: { hostId: string; file: Picked; onBack
             <video src={rawUrl(hostId, file)} controls className="max-h-full max-w-full" />
           </div>
         ) : body.kind === "loading" ? (
-          <div className="p-4 text-muted animate-pulse-soft">Loading…</div>
+          <div className="p-4 text-muted">Loading…</div>
         ) : body.kind === "error" ? (
           <div className="p-4 text-bad">✗ {body.message}</div>
         ) : body.kind === "text" ? (

@@ -1,7 +1,7 @@
 // The scrollback: each entry rendered the way the TUI draws it.
 
 import * as Collapsible from "@radix-ui/react-collapsible";
-import { memo, useMemo, useState } from "react";
+import { memo, useDeferredValue, useMemo, useState } from "react";
 import { clock, duration, elapsed, useNow } from "../lib/format";
 import { highlight, langOf, renderMarkdown } from "../lib/markdown";
 import type { DiffLine, Entry, EntryOf } from "../lib/types";
@@ -27,8 +27,8 @@ export const EntryView = memo(function EntryView({ e }: { e: Entry }) {
       return <NoticeBlock e={e} />;
     case "turnEnd":
       return (
-        <div className="flex text-muted italic">
-          <Diamond hollow className="text-dim not-italic" />
+        <div className="flex text-muted">
+          <Diamond hollow className="text-dim" />
           {e.reason}
         </div>
       );
@@ -38,7 +38,9 @@ export const EntryView = memo(function EntryView({ e }: { e: Entry }) {
 });
 
 function Markdown({ text, className }: { text: string; className?: string }) {
-  const html = useMemo(() => renderMarkdown(text), [text]);
+  // While a reply streams, re-rendering its markdown yields to input and scrolling.
+  const deferred = useDeferredValue(text);
+  const html = useMemo(() => renderMarkdown(deferred), [deferred]);
   return <div className={cx("md", className)} dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
@@ -46,16 +48,16 @@ function UserBlock({ e }: { e: EntryOf<"user"> }) {
   return (
     <div
       data-entry="user"
-      className={cx("-mx-3 border-l-2 bg-raised px-3 py-2.5 sm:-mx-4 sm:px-4", e.queued ? "border-dim" : "border-accent")}
+      className={cx("-mx-3 border-l-2 bg-raised px-3 py-3 sm:-mx-4 sm:px-4", e.queued ? "border-dim" : "border-accent")}
     >
       <div className="flex items-start gap-2">
-        <span className={cx("font-bold", e.queued ? "text-dim" : "text-accent")}>❯</span>
-        <div className={cx("min-w-0 flex-1 font-bold break-words whitespace-pre-wrap", e.queued ? "text-muted" : "text-fg")}>
+        <span className={cx("select-none", e.queued ? "text-dim" : "text-accent")}>❯</span>
+        <div className={cx("min-w-0 flex-1 break-words whitespace-pre-wrap", e.queued ? "text-muted" : "text-fg")}>
           {e.text.trimEnd()}
-          {e.tag && <span className="ml-2 font-normal text-accent/60">{e.tag}</span>}
-          {e.queued && <span className="ml-2 font-normal text-dim italic">queued</span>}
+          {e.tag && <span className="ml-2 text-muted">{e.tag}</span>}
+          {e.queued && <span className="ml-2 text-dim">queued</span>}
         </div>
-        <span className="shrink-0 pt-px text-[0.85em] text-dim">{clock(e.at)}</span>
+        <span className="shrink-0 text-[0.85em] text-dim">{clock(e.at)}</span>
       </div>
     </div>
   );
@@ -79,7 +81,7 @@ function ThoughtBlock({ e }: { e: EntryOf<"thought"> }) {
         {has && <span className="ml-2 text-dim">{open ? "▾" : "▸"}</span>}
       </Collapsible.Trigger>
       <Collapsible.Content>
-        <div className="mt-1 pl-[1.1em] whitespace-pre-wrap text-soft italic">{e.text.trim()}</div>
+        <div className="mt-1 pl-[1.1em] whitespace-pre-wrap text-soft">{e.text.trim()}</div>
       </Collapsible.Content>
     </Collapsible.Root>
   );
@@ -106,7 +108,7 @@ function ToolLabel({ e }: { e: EntryOf<"tool"> }) {
     const cmd = e.input?.command?.split("\n")[0] ?? title;
     return (
       <>
-        <span className="font-bold text-fg">Run </span>
+        <span className="font-medium text-fg">Run </span>
         <span className="text-cmd">{cmd}</span>
       </>
     );
@@ -117,12 +119,12 @@ function ToolLabel({ e }: { e: EntryOf<"tool"> }) {
     const pathy = ["read", "edit", "delete", "move"].includes(e.kind);
     return (
       <>
-        <span className="font-bold text-fg">{verb} </span>
+        <span className="font-medium text-fg">{verb} </span>
         <span className={pathy ? "text-path" : "text-fg2"}>{title.slice(sp + 1)}</span>
       </>
     );
   }
-  return <span className="font-bold text-fg">{title || "Tool"}</span>;
+  return <span className="font-medium text-fg">{title || "Tool"}</span>;
 }
 
 function stripFences(s: string) {
@@ -193,8 +195,10 @@ function ToolBlock({ e }: { e: EntryOf<"tool"> }) {
 
 function Diff({ path, lines, full }: { path: string; lines: DiffLine[]; full: boolean }) {
   const lang = langOf(path);
-  const shown = full ? lines : lines.slice(0, 14);
+  const shown = useMemo(() => (full ? lines : lines.slice(0, 14)), [lines, full]);
   const width = String(lines.reduce((m, l) => Math.max(m, l[1] ?? 0, l[2] ?? 0), 0)).length;
+  // Highlighting is the costly part; a tool row re-renders every second while it runs.
+  const html = useMemo(() => shown.map(([k, , , text]) => (k === "~" ? "" : highlight(text, lang) || " ")), [shown, lang]);
   return (
     <div className="mt-1 ml-[1.1em] overflow-x-auto rounded-md border border-line text-[0.9em] leading-[1.45]" data-diff>
       <table className="w-full border-collapse">
@@ -216,14 +220,14 @@ function Diff({ path, lines, full }: { path: string; lines: DiffLine[]; full: bo
                   {no ?? ""}
                 </td>
                 <td className={cx("w-0 pr-1 select-none", k === "+" ? "text-ins" : k === "-" ? "text-del" : "text-dim")}>{k === " " ? " " : k}</td>
-                <td className="pr-3 whitespace-pre" dangerouslySetInnerHTML={{ __html: highlight(text, lang) || " " }} />
+                <td className="pr-3 whitespace-pre" dangerouslySetInnerHTML={{ __html: html[i] }} />
               </tr>
             );
           })}
         </tbody>
       </table>
       {!full && lines.length > shown.length && (
-        <div className="border-t border-line bg-raised px-2 py-0.5 text-dim">… {lines.length - shown.length} more lines</div>
+        <div className="border-t border-line bg-raised px-2 py-1 text-dim">… {lines.length - shown.length} more lines</div>
       )}
     </div>
   );
@@ -235,7 +239,7 @@ function PlanBlock({ e }: { e: EntryOf<"plan"> }) {
     <div data-entry="plan">
       <div className="flex items-baseline">
         <Diamond className="text-plan" />
-        <span className="font-bold text-fg">Plan</span>
+        <span className="font-medium text-fg">Plan</span>
         <span className="ml-2 text-muted">
           {done}/{e.items.length} done
         </span>
@@ -281,7 +285,7 @@ function AsideBlock({ e }: { e: EntryOf<"aside"> }) {
     <div className="rounded-md border border-line px-3 py-2" data-entry="aside">
       <div className="flex items-baseline gap-1">
         <Diamond live={live} className={e.failed ? "text-bad" : "text-info"} />
-        <span className="font-bold text-info">btw</span>
+        <span className="font-medium text-info">btw</span>
         <span className="min-w-0 flex-1 truncate text-fg2">{e.question}</span>
         <span className="text-dim">{live ? elapsed(now - e.startedAt) : duration(e.ms ?? 0)}</span>
       </div>

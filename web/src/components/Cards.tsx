@@ -19,8 +19,8 @@ export function PermissionCard({ p, index, total }: { p: Permission; index: numb
   return (
     <section data-card="permission" className="rounded-lg border border-line-active bg-raised p-3" aria-label="Permission request">
       <div className="flex items-baseline gap-2">
-        <span className="text-warn">⚠</span>
-        <span className="min-w-0 flex-1 font-bold break-words text-fg">{p.title}</span>
+        <span className="text-warn">⚠︎</span>
+        <span className="min-w-0 flex-1 font-medium break-words text-fg">{p.title}</span>
         {total > 1 && (
           <span className="text-[0.85em] text-muted">
             {index + 1} of {total}
@@ -88,7 +88,7 @@ export function QuestionCard({ q }: { q: Question }) {
     <section data-card="question" className="rounded-lg border border-line-active bg-raised p-3" aria-label="Question">
       <div className="flex items-baseline gap-2">
         <span className="text-accent">?</span>
-        <span className="font-bold break-words text-fg">{q.message || "Claude has a question"}</span>
+        <span className="font-medium break-words text-fg">{q.message || "Claude has a question"}</span>
       </div>
       <div className="mt-2 max-h-[45dvh] space-y-3 overflow-y-auto pr-1">
         {q.fields.map((f) => (
@@ -131,7 +131,7 @@ function OtherBox({ id, multi, value, onChange }: { id: string; multi: boolean; 
         id={id}
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        placeholder={multi ? "Other: add your own answer (optional)" : "Other: type your own answer (optional)"}
+        placeholder={multi ? "Add your own (optional)" : "Or type your own (optional)"}
         className="h-9 w-full rounded-md border border-line bg-bg px-3 text-fg outline-none placeholder:text-muted focus:border-accent"
         autoComplete="off"
       />

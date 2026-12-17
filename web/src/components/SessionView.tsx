@@ -8,7 +8,7 @@ import { ThemeItems } from "./Sidebar";
 import { FilesDialog } from "./Files";
 import { ShutdownDialog } from "./Power";
 import { EntryView } from "./Transcript";
-import { Button, cx, IconButton, Menu, MenuContent, MenuItem, MenuSep, MenuTrigger } from "./ui";
+import { Button, IconButton, Menu, MenuContent, MenuItem, MenuSep, MenuTrigger } from "./ui";
 
 export function SessionView() {
   const session = useStore((s) => s.session);
@@ -87,12 +87,12 @@ export function SessionView() {
           <ArrowLeft size={18} />
         </IconButton>
         <div className="min-w-0 flex-1 px-1">
-          <div className="truncate font-bold text-fg" data-title>
+          <div className="truncate font-medium text-fg" data-title>
             {title}
           </div>
           <div className="flex min-w-0 items-center gap-2 text-[0.85em]">
             <span className="truncate text-muted">{cwdLabel}</span>
-            {git && <span className="shrink-0 truncate text-accent/70">{git}</span>}
+            {git && <span className="shrink-0 truncate text-soft">{git}</span>}
           </div>
         </div>
         <div className="hidden items-center gap-3 pr-1 text-[0.88em] sm:flex">
@@ -155,7 +155,7 @@ export function SessionView() {
       <div className="relative min-h-0 flex-1">
         <div ref={scroller} onScroll={onScroll} className="h-full overflow-y-auto overscroll-contain" data-scroller>
           <div ref={content} className="mx-auto w-full max-w-4xl space-y-3 px-3 py-4 sm:px-6">
-            {!st && <div className="py-10 text-center text-muted animate-pulse-soft">⁙ Connecting to the session…</div>}
+            {!st && <div className="py-10 text-center text-muted">Connecting to the session…</div>}
             {session?.order.map((uid) => {
               const e = session.entries.get(uid);
               return e ? (
@@ -169,7 +169,7 @@ export function SessionView() {
         {!atBottom && (
           <button
             onClick={() => toBottom(true)}
-            className="absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-full border border-line-active bg-raised px-3 py-1 text-[0.88em] text-fg2 shadow-lg"
+            className="absolute bottom-3 left-1/2 flex h-8 -translate-x-1/2 items-center gap-1 rounded-full border border-line-active bg-raised px-3 text-[0.88em] text-fg2 shadow-md"
             data-action="jump-latest"
           >
             <ArrowDown size={13} /> Latest
@@ -200,7 +200,7 @@ export function SessionView() {
         <AlertDialog.Portal>
           <AlertDialog.Overlay className="overlay" />
           <AlertDialog.Content className="dialog">
-            <AlertDialog.Title className="font-bold text-fg">End this session?</AlertDialog.Title>
+            <AlertDialog.Title className="font-medium text-fg">End this session?</AlertDialog.Title>
             <AlertDialog.Description className="mt-2 text-muted">
               This stops the Claude Code process the web started for it. The conversation is saved; you can open it again from Recent.
             </AlertDialog.Description>
@@ -224,7 +224,7 @@ export function SessionView() {
 export function KindBadge({ kind }: { kind: "tui" | "web" }) {
   return (
     <span
-      className={cx("rounded border px-1.5 text-[0.8em] leading-5", kind === "tui" ? "border-line-active text-soft" : "border-accent/40 text-accent/80")}
+      className="rounded border border-line px-1.5 text-[0.8em] leading-5 text-muted"
       title={kind === "tui" ? "Running in a terminal" : "Opened from the web"}
     >
       {kind === "tui" ? "terminal" : "web"}

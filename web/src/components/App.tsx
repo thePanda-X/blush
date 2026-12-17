@@ -58,8 +58,8 @@ function Banner() {
   if (link === "open" || link === "connecting") return null;
   return (
     <div className="fixed top-0 right-0 left-0 z-30 flex justify-center" style={{ paddingTop: "env(safe-area-inset-top)" }}>
-      <div className="mt-2 rounded-full border border-warn/40 bg-raised px-3 py-1 text-[0.85em] text-warn shadow-lg" role="status">
-        <span className="animate-pulse-soft">⁙</span> Lost the connection — reconnecting…
+      <div className="mt-2 rounded-full border border-line-active bg-raised px-3 py-1 text-[0.85em] text-warn shadow-md" role="status">
+        <span className="animate-pulse-soft inline-block">⁙</span> Lost the connection, reconnecting…
       </div>
     </div>
   );
@@ -72,7 +72,7 @@ function Toasts() {
       {toasts.map((t) => (
         <div
           key={t.id}
-          className={cx("toast rounded-lg border bg-raised px-3 py-2 text-center shadow-lg", t.kind === "error" ? "border-bad/50 text-bad" : "border-line-active text-fg2")}
+          className={cx("toast rounded-lg border bg-raised px-3 py-2 text-center shadow-md", t.kind === "error" ? "border-bad/50 text-bad" : "border-line-active text-fg2")}
         >
           {t.text}
         </div>
@@ -95,7 +95,7 @@ function Login() {
   return (
     <div className="flex h-dvh items-center justify-center p-5">
       <form onSubmit={submit} className="w-full max-w-sm rounded-xl border border-line bg-raised p-5" aria-label="Unlock">
-        <div className="text-lg font-bold text-accent">◆ blush web</div>
+        <div className="text-lg font-semibold text-accent">◆ blush web</div>
         <p className="mt-2 text-muted">
           Enter this machine's web password (<span className="text-cmd">blush web password</span> shows it), or open
           the link <span className="text-cmd">blush web up</span> prints.
