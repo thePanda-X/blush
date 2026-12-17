@@ -6,6 +6,7 @@ mod blocks;
 mod config;
 mod files;
 mod headless;
+mod help;
 mod input;
 mod launcher;
 mod links;

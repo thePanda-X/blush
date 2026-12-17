@@ -206,7 +206,7 @@ power = true         # show a button that shuts the computer down
 | `!` at the start of the prompt | Shell mode: run the line in your shell (see [Shell mode](#shell-mode)) |
 | `Alt+V` | Attach the clipboard's image (see [Attachments](#attachments)) |
 | `Tab` on an empty prompt | Move focus to the scrollback |
-| `↑` `↓` · `←` `→` · `Enter` · `y` | In the scrollback: select an entry, fold or unfold it, open it in the viewer, copy it |
+| `↑` `↓` · `←` `→` · `Enter` · `y` | In the scrollback: select an entry, fold or unfold it, open it in the viewer, copy it. On a response, `↑` `↓` also step through its code blocks one at a time (`y` copies the selected block, `Esc` goes back to the whole response) |
 | `o` / `r` | In the scrollback: open the selected tool's file, or reveal it in Explorer / Finder |
 | `Y` · `m` | In the scrollback: copy a tool's command or path · show a response's markdown source |
 | `j` `k` · `g` `G` · `Ctrl+U` `Ctrl+D` | In the scrollback: select · top and bottom · half a page up and down |
@@ -229,7 +229,7 @@ power = true         # show a button that shuts the computer down
 | `Alt+H` · `Alt+S` · `Alt+N` | Toggle thinking blocks / timestamps / narrator |
 | `PgUp` / `PgDn`, mouse wheel | Scroll |
 | Click | Click a block to select it; click its header to fold it; click inside a code block to select just that block (`y` copies it, `Esc` goes back to the whole response), or click its `copy` button |
-| `Ctrl+.` / `F1` | Show all shortcuts |
+| `Ctrl+.` / `F1` | Help: every shortcut and command. Press `/` to search it, `Esc` clears the search |
 
 > **Tip:** Hold **Shift** while dragging to use your terminal's own text selection.
 > If you'd rather turn mouse capture off entirely, pass `--no-mouse` or set `ui.mouse = false`.

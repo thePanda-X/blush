@@ -358,6 +358,8 @@ pub struct LayoutInfo {
     pub viewer_page: usize,
     /// Shortcuts overlay: the largest useful scroll offset.
     pub shortcuts_max: usize,
+    /// Shortcuts overlay: rows of the scrolling body.
+    pub shortcuts_page: usize,
     /// Settings overlay: (screen row, item index) of each row, for clicks.
     pub settings_rows: Vec<(u16, usize)>,
     /// Rows of the background tasks list: (screen row, index in `bg_tasks()`).
@@ -444,7 +446,7 @@ pub struct App {
     pub git_label: Option<String>,
     pub quit_armed: Option<Instant>,
     /// Scroll offset of the shortcuts overlay (it's taller than most terminals).
-    pub shortcuts_scroll: usize,
+    pub help: crate::help::HelpView,
     /// A stopped turn left prompts queued: hold them until the user says so.
     pub queue_paused: bool,
     pub esc_armed: Option<Instant>,
@@ -544,6 +546,16 @@ pub const LOCAL_COMMANDS: &[(&str, &str)] = &[
     ("quit", "Exit"),
 ];
 
+/// Alternate names for local commands, mapped to the command they run.
+pub const COMMAND_ALIASES: &[(&str, &str)] = &[
+    ("exit", "quit"),
+    ("q", "quit"),
+    ("yolo", "always-approve"),
+    ("bypass", "always-approve"),
+    ("keys", "shortcuts"),
+    ("t", "theme"),
+];
+
 impl App {
     pub fn new(config: Config, cwd: PathBuf, tx: mpsc::UnboundedSender<AppMsg>, startup: SessionKind) -> App {
         let theme = config.theme();
@@ -609,7 +621,7 @@ impl App {
             popup: [(0, Instant::now()); 2],
             git_label,
             quit_armed: None,
-            shortcuts_scroll: 0,
+            help: crate::help::HelpView::default(),
             queue_paused: false,
             esc_armed: None,
             toast: None,
@@ -1698,7 +1710,7 @@ impl App {
         }
         if let Some(rest) = text.strip_prefix('/') {
             let (name, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
-            if LOCAL_COMMANDS.iter().any(|(n, _)| *n == name) || matches!(name, "exit" | "q" | "yolo" | "bypass" | "keys" | "t") {
+            if LOCAL_COMMANDS.iter().any(|(n, _)| *n == name) || COMMAND_ALIASES.iter().any(|(a, _)| *a == name) {
                 self.run_local(name, args.trim()).await;
                 return;
             }
@@ -2128,7 +2140,7 @@ impl App {
             "web" => self.web_command(args),
             "config" | "settings" => self.open_settings(),
             "shortcuts" | "help" | "keys" => {
-                self.shortcuts_scroll = 0;
+                self.help = crate::help::HelpView::default();
                 self.overlay = Overlay::Shortcuts;
             }
             "quit" | "exit" | "q" => self.should_quit = true,
@@ -2373,6 +2385,13 @@ impl App {
             if let Some(p) = order.iter().position(|&i| names[i].eq_ignore_ascii_case(q)) {
                 let i = order.remove(p);
                 order.insert(0, i);
+            } else if let Some((_, target)) = COMMAND_ALIASES.iter().find(|(a, _)| a.eq_ignore_ascii_case(q)) {
+                // An exact alias (`/exit`, `/q`) offers the command it runs,
+                // so Enter doesn't complete it to some other fuzzy match.
+                if let Some(t) = names.iter().position(|n| n == target) {
+                    order.retain(|&i| i != t);
+                    order.insert(0, t);
+                }
             }
             let items: Vec<_> = order.into_iter().map(|i| all[i].clone()).collect();
             if items.is_empty() {
@@ -2499,7 +2518,7 @@ impl App {
         match m.kind {
             MouseEventKind::ScrollUp => {
                 if matches!(self.overlay, Overlay::Shortcuts) {
-                    self.shortcuts_scroll = self.shortcuts_scroll.saturating_sub(3);
+                    self.help.scroll = self.help.scroll.saturating_sub(3);
                 } else if let Overlay::Viewer { scroll, .. } = &mut self.overlay {
                     *scroll = scroll.saturating_sub(3);
                 } else if let Overlay::Tasks(v) = &mut self.overlay {
@@ -2513,7 +2532,7 @@ impl App {
             }
             MouseEventKind::ScrollDown => {
                 if matches!(self.overlay, Overlay::Shortcuts) {
-                    self.shortcuts_scroll = (self.shortcuts_scroll + 3).min(self.layout.shortcuts_max);
+                    self.help.scroll = (self.help.scroll + 3).min(self.layout.shortcuts_max);
                 } else if let Overlay::Viewer { scroll, .. } = &mut self.overlay {
                     *scroll = (*scroll + 3).min(self.layout.viewer_max);
                 } else if let Overlay::Tasks(v) = &mut self.overlay {
@@ -2748,6 +2767,50 @@ impl App {
         self.ensure_selected_visible = true;
     }
 
+    /// How many code blocks entry `idx` shows (none when folded or raw).
+    fn code_block_count(&self, idx: usize) -> usize {
+        if self.is_collapsed_group(idx) {
+            return 0;
+        }
+        match self.transcript.entries.get(idx) {
+            Some(e) if !(e.foldable() && e.fold == Fold::Collapsed) => {
+                e.markdown().map_or(0, |md| crate::markdown::code_blocks(md).len())
+            }
+            _ => 0,
+        }
+    }
+
+    /// ↓ within a response: the whole response, then each of its code blocks
+    /// in turn. False once there's no further block, so ↓ leaves the entry.
+    fn step_into_code(&mut self) -> bool {
+        let Some(sel) = self.selected else { return false };
+        let next = self.selected_code_block().map_or(0, |k| k + 1);
+        if next < self.code_block_count(sel) {
+            self.selected_code = Some((sel, next));
+            self.follow = false;
+            self.ensure_selected_visible = true;
+            return true;
+        }
+        self.selected_code = None;
+        false
+    }
+
+    /// ↑: back through the code blocks to the whole response; from there to
+    /// the previous entry, landing on its last code block if it has any.
+    fn step_up(&mut self) {
+        if let (Some(sel), Some(k)) = (self.selected, self.selected_code_block()) {
+            self.selected_code = k.checked_sub(1).map(|k| (sel, k));
+            self.follow = false;
+            self.ensure_selected_visible = true;
+            return;
+        }
+        let before = self.selected;
+        self.move_selection(-1);
+        if let Some(sel) = self.selected.filter(|s| Some(*s) != before) {
+            self.selected_code = self.code_block_count(sel).checked_sub(1).map(|k| (sel, k));
+        }
+    }
+
     fn jump_turn(&mut self, forward: bool) {
         let vis = self.visible_entries();
         let users: Vec<usize> =
@@ -2832,7 +2895,7 @@ impl App {
                 self.overlay = Overlay::None;
             } else {
                 self.picker_cancel(); // undo a live theme preview
-                self.shortcuts_scroll = 0;
+                self.help = crate::help::HelpView::default();
                 self.overlay = Overlay::Shortcuts;
             }
             return;
@@ -2857,15 +2920,49 @@ impl App {
         match &mut self.overlay {
             Overlay::Shortcuts => {
                 let max = self.layout.shortcuts_max;
-                let s = &mut self.shortcuts_scroll;
+                let page = self.layout.shortcuts_page.saturating_sub(2).max(1);
+                let h = &mut self.help;
+                // Scrolling works the same whether or not the search bar has the keyboard.
                 match k.code {
+                    KeyCode::Up => h.scroll = h.scroll.saturating_sub(1),
+                    KeyCode::Down => h.scroll = (h.scroll + 1).min(max),
+                    KeyCode::PageUp => h.scroll = h.scroll.saturating_sub(page),
+                    KeyCode::PageDown => h.scroll = (h.scroll + page).min(max),
+                    _ if h.typing => match k.code {
+                        KeyCode::Esc => {
+                            h.query.clear();
+                            h.typing = false;
+                            h.scroll = 0;
+                        }
+                        KeyCode::Enter | KeyCode::Tab => h.typing = false,
+                        KeyCode::Backspace => {
+                            if h.query.pop().is_none() {
+                                h.typing = false;
+                            }
+                            h.scroll = 0;
+                        }
+                        KeyCode::Char('u') if ctrl => {
+                            h.query.clear();
+                            h.scroll = 0;
+                        }
+                        KeyCode::Char(c) if !ctrl => {
+                            h.query.push(c);
+                            h.scroll = 0;
+                        }
+                        _ => {}
+                    },
+                    KeyCode::Char('/') => h.typing = true,
+                    // Esc drops a search before it closes the help.
+                    KeyCode::Esc if !h.query.is_empty() => {
+                        h.query.clear();
+                        h.scroll = 0;
+                    }
                     KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') | KeyCode::Char('?') => self.overlay = Overlay::None,
-                    KeyCode::Up | KeyCode::Char('k') => *s = s.saturating_sub(1),
-                    KeyCode::Down | KeyCode::Char('j') => *s = (*s + 1).min(max),
-                    KeyCode::PageUp => *s = s.saturating_sub(10),
-                    KeyCode::PageDown | KeyCode::Char(' ') => *s = (*s + 10).min(max),
-                    KeyCode::Home | KeyCode::Char('g') => *s = 0,
-                    KeyCode::End | KeyCode::Char('G') => *s = max,
+                    KeyCode::Char('k') => h.scroll = h.scroll.saturating_sub(1),
+                    KeyCode::Char('j') => h.scroll = (h.scroll + 1).min(max),
+                    KeyCode::Char(' ') => h.scroll = (h.scroll + page).min(max),
+                    KeyCode::Home | KeyCode::Char('g') => h.scroll = 0,
+                    KeyCode::End | KeyCode::Char('G') => h.scroll = max,
                     _ => {}
                 }
                 return;
@@ -3129,6 +3226,8 @@ impl App {
                     self.selected_code = None;
                     return;
                 }
+                // ↑ / ↓ step between the response's code blocks.
+                KeyCode::Up | KeyCode::Down | KeyCode::Char('k') | KeyCode::Char('j') if !shift => {}
                 _ => self.selected_code = None,
             }
         }
@@ -3138,9 +3237,12 @@ impl App {
                 self.selected = None;
                 self.follow = self.scroll == 0;
             }
-            KeyCode::Up | KeyCode::Char('k') if !shift => self.move_selection(-1),
+            KeyCode::Up | KeyCode::Char('k') if !shift => self.step_up(),
             KeyCode::Down | KeyCode::Char('j') if !shift => {
                 let vis = self.visible_entries();
+                if self.step_into_code() {
+                    return;
+                }
                 if self.selected == vis.last().copied() {
                     self.scroll = 0;
                     self.follow = true;

@@ -250,7 +250,10 @@ fn entry_lines(entry: &Entry, width: u16, th: &Theme, tick: u64, show_ts: bool, 
             _ => None,
         };
         if let Some(row) = row {
-            if let Some(line) = r.lines.get_mut(row) {
+            // Not on a code block's row: that's where its copy button goes,
+            // and the stamp would hide the row from code-block detection.
+            let code_row = |l: &Line| l.spans.last().is_some_and(|s| s.style.bg == Some(th.bg_raised));
+            if let Some(line) = r.lines.get_mut(row).filter(|l| !code_row(l)) {
                 let w = line_width(line);
                 let target = (width as usize).saturating_sub(ts.len());
                 if w + 2 <= target {
@@ -442,12 +445,21 @@ fn draw_scrollback(f: &mut Frame, app: &mut App, th: &Theme, r: Rect, layout: &m
         app.ensure_selected_visible = false;
         if let Some(sel) = app.selected {
             let mut y = 0usize;
-            for (i, gap, _, _, _, kind, shown) in &items {
+            let code = app.selected_code_block();
+            for (i, gap, lines, _, _, kind, shown) in &items {
                 y += gap;
                 if *i == sel && *kind != ItemKind::GroupHeader {
                     let top = total.saturating_sub(view_h + app.scroll);
                     let bottom = top + view_h;
-                    let (s, e) = (y, y + shown);
+                    // A selected code block is what has to be on screen, not the whole response.
+                    let rows = code
+                        .and_then(|k| decor_for(&app.transcript.entries[sel], lines, th).code.get(k).map(|c| c.0.clone()))
+                        .filter(|r| r.end <= *shown);
+                    let (s, e) = match rows {
+                        Some(r) => (y + r.start, y + r.end),
+                        None => (y, y + shown),
+                    };
+                    let shown = &(e - s);
                     if s < top {
                         app.scroll = total.saturating_sub(view_h + s);
                     } else if e > bottom {
@@ -1484,123 +1496,165 @@ fn draw_picker(f: &mut Frame, app: &App, th: &Theme, area: Rect, layout: &mut La
     f.render_widget(Paragraph::new(hint), Rect { y: inner.y + inner.height - 1, height: 1, ..inner });
 }
 
+/// The help overlay: every key and command, grouped, filterable with `/`.
 fn draw_shortcuts(f: &mut Frame, app: &App, th: &Theme, area: Rect, layout: &mut LayoutInfo) {
     dim_background(f.buffer_mut(), area, th);
-    let groups: &[(&str, &[(&str, &str)])] = &[
-        ("Prompt", &[
-            ("Enter", "send (queues while Claude is responding)"),
-            ("Ctrl+Enter", "send now: stop the turn, send this next"),
-            ("Shift/Alt+Enter, Ctrl+J, \\⏎", "new line"),
-            ("Shift+Tab", "cycle permission mode"),
-            ("↑ / ↓", "history"),
-            ("↑ on an empty prompt", "edit the last queued prompt"),
-            ("Tab", "focus the scrollback"),
-            ("Ctrl+C", "stop response · clear · quit (×2)"),
-            ("Esc Esc", "clear · rewind files when empty"),
-            ("Ctrl+S", "stash the prompt / bring it back"),
-            ("/  @", "commands · mention files"),
-            ("! command", "run in your shell, output to Claude"),
-            ("Alt+V", "attach the clipboard's image"),
-            ("_ prompt", "run this turn on Haiku"),
-            ("+ prompt", "run this turn at max effort"),
-        ]),
-        ("Scrollback", &[
-            ("↑ / ↓  ·  j / k", "select entry"),
-            ("Shift+← / →", "previous / next turn"),
-            ("← / →", "collapse / expand"),
-            ("Enter", "open in viewer"),
-            ("y / Y", "copy content / command"),
-            ("o / r", "open / reveal the entry's file"),
-            ("m", "markdown source / rendered"),
-            ("/", "find in the scrollback"),
-            ("?", "command palette"),
-            ("g / G", "top / bottom"),
-            ("Ctrl+U / Ctrl+D", "half page up / down"),
-            ("PgUp / PgDn, wheel", "scroll"),
-        ]),
-        ("Global", &[
-            ("Ctrl+X", "command palette"),
-            ("Ctrl+F", "find in the scrollback"),
-            ("F2", "settings"),
-            ("Alt+P · Ctrl+B", "todo pane · tasks pane"),
-            ("Alt+J", "background tasks and their output"),
-            ("Ctrl+E", "expand / collapse thinking"),
-            ("Ctrl+O", "expand / collapse all blocks"),
-            ("Ctrl+G", "compact layout: group tools & thinking"),
-            ("Alt+↑ / ↓", "previous / next turn (from anywhere)"),
-            ("Ctrl+L", "redraw"),
-            ("Ctrl+. / F1", "this help"),
-            ("Shift+drag", "native text selection"),
-        ]),
-        ("Quick commands", &[
-            ("Ctrl+N · Ctrl+R", "new session · resume session"),
-            ("Ctrl+P · Alt+E · Alt+M", "model · effort · permission mode"),
-            ("Ctrl+T", "theme"),
-            ("Ctrl+Y · Alt+X", "copy last response · export transcript"),
-            ("Alt+C", "commit"),
-            ("Alt+T · Alt+Z · Alt+Shift+Z", "timeline · undo · redo"),
-            ("Alt+K", "context usage"),
-            ("Alt+H · Alt+S · Alt+N", "toggle thinking · timestamps · narrator"),
-        ]),
-        ("Commands", &[
-            ("/commit", "Conventional Commits on Haiku"),
-            ("/timeline · /undo · /redo", "Time Machine file snapshots"),
-            ("/after <task>", "queue a task for when Claude finishes"),
-            ("/btw <question>", "side question, answered in a fork"),
-            ("/rename · /queue · /tasks", "name the session · list queue · tasks"),
-            ("/bg", "background tasks: output, stop"),
-            ("/density · /timestamps", "tool-call detail · clock display"),
-            ("/narrator", "read each turn's summary aloud"),
-        ]),
-    ];
-    let key_w = groups.iter().flat_map(|(_, items)| items.iter()).map(|(k, _)| crate::text::width(k)).max().unwrap_or(0) + 2;
-    let desc_w = groups.iter().flat_map(|(_, items)| items.iter()).map(|(_, v)| crate::text::width(v)).max().unwrap_or(0);
-    let col_w = 2 + key_w + desc_w;
-    let render = |gs: &[(&str, &[(&str, &str)])]| {
-        let mut lines = Vec::new();
-        for (gi, (g, items)) in gs.iter().enumerate() {
-            if gi > 0 {
-                lines.push(Line::default());
-            }
-            lines.push(Line::from(Span::styled(g.to_string(), Style::default().fg(th.h2).add_modifier(Modifier::BOLD))));
-            for (k, v) in *items {
-                let pad = key_w.saturating_sub(crate::text::width(k));
-                lines.push(Line::from(vec![
-                    Span::styled(format!("  {k}{}", " ".repeat(pad)), Style::default().fg(th.text).add_modifier(Modifier::BOLD)),
-                    Span::styled(v.to_string(), th.muted()),
-                ]));
-            }
-        }
-        lines
+    let help = &app.help;
+    let query = help.query.trim();
+    let sections = crate::help::filter(crate::help::sections(), query);
+
+    // A column is a key column, sized to its own longest key (capped, so one
+    // long key can't push every description aside), then the descriptions.
+    const KEY_MAX: usize = 26;
+    const DESC_W: usize = 46;
+    const GAP: usize = 4;
+    let key_w = |secs: &[crate::help::Section]| {
+        secs.iter().flat_map(|s| &s.rows).map(|(k, _)| crate::text::width(k)).filter(|w| *w <= KEY_MAX).max().unwrap_or(8)
     };
-    // Side by side when there's room, otherwise one scrollable column.
-    let two_cols = area.width as usize >= 2 * col_w + 12;
-    let columns: Vec<Vec<Line>> = if two_cols { vec![render(&groups[..2]), render(&groups[2..])] } else { vec![render(groups)] };
-    let rows = columns.iter().map(Vec::len).max().unwrap_or(0);
-    let width = if two_cols { 2 * col_w + 4 + 4 } else { col_w + 4 };
-    let r = centered(area, width as u16, rows as u16 + 4);
+    let room = area.width.saturating_sub(8) as usize; // modal border, padding and margin
+    let col_w = KEY_MAX + 2 + DESC_W;
+    let two_cols = sections.len() > 1 && room >= 2 * col_w + GAP;
+    let columns: Vec<&[crate::help::Section]> = if two_cols {
+        // Split where the taller column is shortest, keeping section order.
+        let heights: Vec<usize> = sections.iter().map(|s| s.rows.len() + 2).collect();
+        let total: usize = heights.iter().sum();
+        let split = (1..sections.len())
+            .min_by_key(|&i| {
+                let left: usize = heights[..i].iter().sum();
+                left.max(total - left)
+            })
+            .unwrap_or(1);
+        vec![&sections[..split], &sections[split..]]
+    } else {
+        vec![&sections[..]]
+    };
+    let widths: Vec<(usize, usize)> = columns
+        .iter()
+        .map(|c| {
+            let kw = key_w(c);
+            let w = if two_cols { kw + 2 + DESC_W } else { (kw + 2 + DESC_W).min(room.max(20)) };
+            (kw, w)
+        })
+        .collect();
+    let rendered: Vec<Vec<Line<'static>>> =
+        columns.iter().zip(&widths).map(|(c, &(kw, w))| help_column(c, kw, w, query, th)).collect();
+    let rows = rendered.iter().map(Vec::len).max().unwrap_or(0).max(1);
+    let body_w: usize = widths.iter().map(|w| w.1).sum::<usize>() + GAP * (widths.len() - 1);
+
+    // Search bar, a blank line, then the body.
+    let width = (body_w + 4) as u16;
+    let r = centered(area, width, rows as u16 + 4);
     f.render_widget(Clear, r);
     layout.popup = Some(r);
-    let block = modal_block(th, "Shortcuts");
+    let hints: &[(&str, &str)] = if help.typing {
+        &[("Enter", "done"), ("Esc", "clear")]
+    } else if !query.is_empty() {
+        &[("/", "edit"), ("↑↓", "scroll"), ("Esc", "clear")]
+    } else {
+        &[("/", "search"), ("↑↓", "scroll"), ("Esc", "close")]
+    };
+    let block = modal_block(th, "Help").title_bottom(hint_line(th, hints).alignment(Alignment::Right));
     let inner = block.inner(r);
     f.render_widget(block, r);
-    let body = Rect { x: inner.x + 1, y: inner.y + 1, width: inner.width.saturating_sub(2), height: inner.height.saturating_sub(1) };
+    let inner = Rect { x: inner.x + 1, width: inner.width.saturating_sub(2), ..inner };
+
+    // Search bar
+    let bar = if help.typing || !query.is_empty() {
+        let found: usize = sections.iter().map(|s| s.rows.len()).sum();
+        let mut l = vec![Span::styled("/ ", th.accent()), Span::styled(help.query.clone(), Style::default().fg(th.text).add_modifier(Modifier::BOLD))];
+        if help.typing {
+            l.push(Span::styled("▏", th.accent()));
+        }
+        if !query.is_empty() {
+            l.push(Span::styled(format!("   {found} {}", if found == 1 { "match" } else { "matches" }), th.muted()));
+        }
+        Line::from(l)
+    } else {
+        Line::from(vec![Span::styled("/", th.accent()), Span::styled(" search the keys and commands", th.dim())])
+    };
+    f.render_widget(Paragraph::new(bar), Rect { height: 1, ..inner });
+
+    let body = Rect { y: inner.y + 2, height: inner.height.saturating_sub(2), ..inner };
+    if sections.is_empty() {
+        let none = Line::from(Span::styled(format!("Nothing matches “{query}”"), th.muted()));
+        f.render_widget(Paragraph::new(none), body);
+        layout.shortcuts_max = 0;
+        layout.shortcuts_page = body.height as usize;
+        return;
+    }
     let max = rows.saturating_sub(body.height as usize);
     layout.shortcuts_max = max;
-    let top = app.shortcuts_scroll.min(max);
-    for (ci, col) in columns.into_iter().enumerate() {
-        let x = body.x + (ci * (col_w + 4)) as u16;
-        let col_area = Rect { x, width: body.width.saturating_sub(x - body.x), ..body };
+    layout.shortcuts_page = body.height as usize;
+    let top = help.scroll.min(max);
+    let mut x = body.x;
+    for (col, &(_, w)) in rendered.into_iter().zip(&widths) {
+        let col_area = Rect { x, width: (w as u16).min(body.right().saturating_sub(x)), ..body };
         let vis: Vec<Line> = col.into_iter().skip(top).take(body.height as usize).collect();
         f.render_widget(Paragraph::new(vis), col_area);
+        x = x.saturating_add((w + GAP) as u16);
     }
     if max > 0 {
-        let more = if top < max { " ↓ more · ↑↓ scroll " } else { " ↑ scroll " };
+        let more = if top < max { " ↓ more " } else { " ↑ top " };
         f.render_widget(
-            Paragraph::new(Line::from(Span::styled(more, th.muted())).alignment(Alignment::Right)),
-            Rect { x: r.x + 1, y: r.y + r.height - 1, width: r.width.saturating_sub(3), height: 1 },
+            Paragraph::new(Line::from(Span::styled(more, th.muted()))),
+            Rect { x: r.x + 2, y: r.bottom().saturating_sub(1), width: 8.min(r.width.saturating_sub(2)), height: 1 },
         );
     }
+}
+
+/// Lines for one column of help sections, `width` wide with keys in `key_w`.
+fn help_column(sections: &[crate::help::Section], key_w: usize, width: usize, query: &str, th: &Theme) -> Vec<Line<'static>> {
+    let key_style = Style::default().fg(th.text).add_modifier(Modifier::BOLD);
+    let mut lines = Vec::new();
+    for (i, s) in sections.iter().enumerate() {
+        if i > 0 {
+            lines.push(Line::default());
+        }
+        let title_w = crate::text::width(s.title);
+        let mut head = highlight(s.title, query, Style::default().fg(th.h2).add_modifier(Modifier::BOLD), th);
+        head.push(Span::styled(format!(" {}", "─".repeat(width.saturating_sub(title_w + 1))), th.dim()));
+        lines.push(Line::from(head));
+        for (k, v) in &s.rows {
+            // Keys: alternatives split by a dimmed `·`.
+            let mut key = Vec::new();
+            for (j, part) in k.split(" · ").enumerate() {
+                if j > 0 {
+                    key.push(Span::styled(" · ", th.dim()));
+                }
+                key.extend(highlight(part, query, key_style, th));
+            }
+            let kw = crate::text::width(k);
+            let indent = vec![Span::raw(" ".repeat(key_w + 2))];
+            let first = if kw <= key_w {
+                key.push(Span::raw(" ".repeat(key_w + 2 - kw)));
+                key
+            } else {
+                // Too long for the key column: it gets its own line.
+                lines.push(Line::from(key));
+                indent.clone()
+            };
+            lines.extend(wrap_spans(highlight(v, query, th.muted(), th), width, first, indent));
+        }
+    }
+    lines
+}
+
+/// `text` in `base`, with every match of `query` picked out.
+fn highlight(text: &str, query: &str, base: Style, th: &Theme) -> Vec<Span<'static>> {
+    let hit = Style::default().fg(th.accent).add_modifier(Modifier::REVERSED | Modifier::BOLD);
+    let mut out = Vec::new();
+    let mut at = 0;
+    for m in crate::help::matches(text, query) {
+        if m.start > at {
+            out.push(Span::styled(text[at..m.start].to_string(), base));
+        }
+        out.push(Span::styled(text[m.clone()].to_string(), hit));
+        at = m.end;
+    }
+    if at < text.len() || out.is_empty() {
+        out.push(Span::styled(text[at..].to_string(), base));
+    }
+    out
 }
 
 fn draw_settings(f: &mut Frame, app: &App, th: &Theme, area: Rect, layout: &mut LayoutInfo) {
@@ -1887,6 +1941,86 @@ mod tests {
         assert!(txt.contains("server listening on :3000"), "{txt}");
     }
 
+    #[tokio::test]
+    async fn arrows_step_through_a_responses_code_blocks() {
+        use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(Config::default(), std::env::temp_dir(), tx, SessionKind::New);
+        app.transcript.entries.clear();
+        app.transcript.push(Block::User { text: "first".into(), queued: false, tag: None });
+        app.transcript.push(Block::Agent { text: "One:
+
+```sh
+ls
+```
+
+Two:
+
+```rust
+fn main() {}
+```
+
+Done.".into() });
+        app.transcript.push(Block::User { text: "second".into(), queued: false, tag: None });
+        app.focus = Focus::Scrollback;
+        app.selected = Some(2);
+        screen(&mut app, 80, 30);
+        let key = |c| Event::Key(KeyEvent::new(c, KeyModifiers::NONE));
+
+        // ↑ from below lands on the response's last code block, then walks back.
+        app.on_event(key(KeyCode::Up)).await;
+        assert_eq!((app.selected, app.selected_code_block()), (Some(1), Some(1)));
+        app.on_event(key(KeyCode::Up)).await;
+        assert_eq!((app.selected, app.selected_code_block()), (Some(1), Some(0)));
+        app.on_event(key(KeyCode::Up)).await;
+        assert_eq!((app.selected, app.selected_code_block()), (Some(1), None));
+        app.on_event(key(KeyCode::Up)).await;
+        assert_eq!((app.selected, app.selected_code_block()), (Some(0), None));
+
+        // ↓ goes whole response → each block → the next entry.
+        app.on_event(key(KeyCode::Down)).await;
+        assert_eq!((app.selected, app.selected_code_block()), (Some(1), None));
+        app.on_event(key(KeyCode::Char('j'))).await;
+        assert_eq!((app.selected, app.selected_code_block()), (Some(1), Some(0)));
+        let shown = screen(&mut app, 80, 30);
+        assert!(shown.contains("y:copy code"), "{shown}");
+        app.on_event(key(KeyCode::Down)).await;
+        assert_eq!((app.selected, app.selected_code_block()), (Some(1), Some(1)));
+        app.on_event(key(KeyCode::Down)).await;
+        assert_eq!((app.selected, app.selected_code_block()), (Some(2), None));
+
+        // In a response taller than the screen, the selected block scrolls into view.
+        let filler: String = (1..=40).map(|i| format!("Line {i}.
+
+")).collect();
+        app.transcript.push(Block::Agent { text: format!("```sh
+echo top-block
+```
+
+{filler}```sh
+echo bottom-block
+```") });
+        app.selected = Some(3);
+        app.selected_code = None;
+        screen(&mut app, 80, 20);
+        app.on_event(key(KeyCode::Down)).await;
+        app.on_event(key(KeyCode::Down)).await;
+        assert_eq!(app.selected_code_block(), Some(1));
+        app.scroll_shown = 1e6; // skip the glide
+        let mut last = String::new();
+        for _ in 0..3 {
+            last = screen(&mut app, 80, 20);
+            app.scroll_shown = app.scroll as f32;
+        }
+        assert!(last.contains("echo bottom-block"), "{last}");
+        app.on_event(key(KeyCode::Up)).await;
+        for _ in 0..3 {
+            last = screen(&mut app, 80, 20);
+            app.scroll_shown = app.scroll as f32;
+        }
+        assert!(last.contains("echo top-block"), "{last}");
+    }
+
     #[test]
     fn compact_mode_groups_tools_between_responses() {
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
@@ -2051,15 +2185,29 @@ mod tests {
         // Wide: two columns, everything visible at once.
         let wide = screen(&mut app, 180, 40);
         println!("{wide}");
-        assert!(wide.contains("Quick commands") && wide.contains("/narrator"), "{wide}");
-        assert_eq!(app.layout.shortcuts_max, 0);
+        assert!(wide.contains("Scrollback") && wide.contains("Copying"), "{wide}");
         // Narrow and short: one column that scrolls to the end.
         let narrow = screen(&mut app, 100, 30);
         println!("{narrow}");
         assert!(narrow.contains("↓ more"), "{narrow}");
-        app.shortcuts_scroll = app.layout.shortcuts_max;
+        app.help.scroll = app.layout.shortcuts_max;
         let end = screen(&mut app, 100, 30);
-        assert!(end.contains("/narrator"), "{end}");
+        assert!(end.contains("also /exit, /q"), "{end}");
+        // Searching narrows the list and says how much it found.
+        app.help.query = "copy".into();
+        app.help.scroll = 0;
+        let found = screen(&mut app, 120, 40);
+        println!("{found}");
+        assert!(found.contains("Click a code block") && found.contains("matches"), "{found}");
+        assert!(!found.contains("Redraw the screen"), "{found}");
+        app.help.query = "zzzz".into();
+        let none = screen(&mut app, 120, 40);
+        assert!(none.contains("Nothing matches"), "{none}");
+        // Tiny terminals must not panic.
+        app.help.query.clear();
+        for (w, h) in [(10u16, 5u16), (30, 10), (60, 15)] {
+            screen(&mut app, w, h);
+        }
     }
 }
 
