@@ -1790,4 +1790,28 @@ Stop it with `blush web down`.")));
         app.question.as_mut().unwrap().sel = 1;
         assert!(!screen(&mut app, 90, 30).contains("port: 6379"));
     }
+
+    #[tokio::test]
+    async fn ask_user_question_long_other_answer_wraps_and_takes_newlines() {
+        let (mut app, _rx) = app();
+        let mut rx = ask(&mut app);
+        typ(&mut app, "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima").await;
+        app.on_event(key(KeyCode::Enter, KeyModifiers::SHIFT)).await;
+        typ(&mut app, "mike").await;
+        let q = app.question.as_ref().unwrap();
+        assert_eq!(q.idx, 0, "Shift+Enter must not submit");
+        // Every word stays on screen, spread over several lines.
+        let s = screen(&mut app, 50, 30);
+        for w in ["alpha", "golf", "lima", "mike"] {
+            assert!(s.contains(w), "{w} missing:\n{s}");
+        }
+        assert!(s.lines().filter(|l| l.contains("alpha") || l.contains("lima") || l.contains("mike")).count() >= 3, "{s}");
+        app.on_event(key(KeyCode::Enter, KeyModifiers::NONE)).await;
+        app.on_event(key(KeyCode::Enter, KeyModifiers::NONE)).await;
+        app.on_event(key(KeyCode::Enter, KeyModifiers::NONE)).await;
+        assert_eq!(
+            reply(&mut rx)["content"]["question_0_custom"],
+            json!("alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima\nmike")
+        );
+    }
 }

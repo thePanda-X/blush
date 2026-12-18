@@ -944,7 +944,7 @@ fn card_lines(app: &App, th: &Theme, w: usize) -> Vec<Line<'static>> {
                 let name = if !f.title.is_empty() { f.title.clone() } else { format!("Question {}", i + 1) };
                 let mut spans = vec![Span::raw("  "), Span::styled(format!("{}: ", sanitize(&name)), th.muted())];
                 match q.summary(f) {
-                    Some(a) => spans.push(Span::styled(truncate(&sanitize(&a), w.saturating_sub(name.len() + 4)), th.bold())),
+                    Some(a) => spans.push(Span::styled(truncate(&sanitize(&a).replace('\n', " "), w.saturating_sub(name.len() + 4)), th.bold())),
                     None => spans.push(Span::styled("skipped", th.dim())),
                 }
                 out.push(Line::from(spans));
@@ -983,27 +983,40 @@ fn card_lines(app: &App, th: &Theme, w: usize) -> Vec<Line<'static>> {
                 out.push(if sel { crate::text::pad_line(l, w, Style::default()) } else { l });
             }
         };
+        // Typed answer text, word-wrapped under its lead-in with the cursor at the end.
+        let typed_lines = |lead: Vec<Span<'static>>, sel: bool, out: &mut Vec<Line<'static>>| {
+            let indent = lead.iter().map(|s| crate::text::width(&s.content)).sum::<usize>();
+            let mut body = vec![Span::styled(sanitize(&q.text), th.bold())];
+            if sel {
+                body.push(Span::styled("▏", th.accent()));
+            }
+            for l in wrap_spans(body, w, lead, vec![Span::raw(" ".repeat(indent))]) {
+                out.push(if sel { crate::text::pad_line(l, w, Style::default()) } else { l });
+            }
+        };
         // The "Other" row after the options, where typing goes.
         let other_line = |out: &mut Vec<Line<'static>>| {
             if field.other.is_none() {
                 return;
             }
             let sel = field.on_other(q.sel);
-            let mut spans = vec![Span::styled(if sel { PROMPT_ARROW } else { "  " }, th.accent())];
-            spans.push(Span::styled(if matches!(field.kind, FieldKind::Multi(..)) { "+ " } else { "   " }, th.muted()));
-            if q.text.is_empty() {
-                spans.push(Span::styled("Other", if sel { th.bold() } else { th.secondary() }));
-                let hint = if !sel || field.required {
-                    "  type your own answer"
-                } else if matches!(field.kind, FieldKind::Multi(..)) {
-                    "  type your own answer, or Enter to submit"
-                } else {
-                    "  type your own answer, or Enter to skip"
-                };
-                spans.push(Span::styled(hint, th.dim()));
-            } else {
-                spans.push(Span::styled(sanitize(&q.text), th.bold()));
+            let lead = vec![
+                Span::styled(if sel { PROMPT_ARROW } else { "  " }, th.accent()),
+                Span::styled(if matches!(field.kind, FieldKind::Multi(..)) { "+ " } else { "   " }, th.muted()),
+            ];
+            if !q.text.is_empty() {
+                return typed_lines(lead, sel, out);
             }
+            let mut spans = lead;
+            spans.push(Span::styled("Other", if sel { th.bold() } else { th.secondary() }));
+            let hint = if !sel || field.required {
+                "  type your own answer"
+            } else if matches!(field.kind, FieldKind::Multi(..)) {
+                "  type your own answer, or Enter to submit"
+            } else {
+                "  type your own answer, or Enter to skip"
+            };
+            spans.push(Span::styled(hint, th.dim()));
             if sel {
                 spans.push(Span::styled("▏", th.accent()));
             }
@@ -1042,12 +1055,12 @@ fn card_lines(app: &App, th: &Theme, w: usize) -> Vec<Line<'static>> {
                 let o = vec![("yes".into(), "Yes".into(), String::new()), ("no".into(), "No".into(), String::new())];
                 opts_lines(&o, None, &mut out);
             }
+            FieldKind::Text if !q.text.is_empty() => typed_lines(vec![Span::styled(PROMPT_ARROW, th.accent())], true, &mut out),
             FieldKind::Text => {
                 out.push(Line::from(vec![
                     Span::styled(PROMPT_ARROW, th.accent()),
-                    Span::styled(q.text.clone(), th.bold()),
                     Span::styled("▏", th.accent()),
-                    Span::styled(if q.text.is_empty() { " type an answer, or Enter to skip" } else { "" }, th.dim()),
+                    Span::styled(" type an answer, or Enter to skip", th.dim()),
                 ]));
             }
         }

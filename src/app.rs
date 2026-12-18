@@ -3551,6 +3551,13 @@ impl App {
             KeyCode::Backspace if on_other || matches!(field.kind, FieldKind::Text) => {
                 q.text.pop();
             }
+            // Shift/Alt/Ctrl+Enter starts a new line in the answer, as in the prompt.
+            KeyCode::Enter
+                if (on_other || matches!(field.kind, FieldKind::Text))
+                    && k.modifiers.intersects(KeyModifiers::SHIFT | KeyModifiers::ALT | KeyModifiers::CONTROL) =>
+            {
+                q.text.push('\n');
+            }
             KeyCode::Char(c) if on_other || matches!(field.kind, FieldKind::Text) => q.text.push(c),
             KeyCode::Char(' ') if matches!(field.kind, FieldKind::Multi(..)) => {
                 if let Some(FieldKind::Multi(_, checked)) = q.fields.get_mut(q.idx).map(|f| &mut f.kind) {
