@@ -1814,4 +1814,80 @@ Stop it with `blush web down`.")));
             json!("alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima\nmike")
         );
     }
+
+    /// The card's lines, between its top and bottom borders, without the frame.
+    fn card_rows(s: &str) -> Vec<String> {
+        let rows: Vec<&str> = s.lines().collect();
+        let top = rows.iter().position(|l| l.contains('◆')).expect("no card") - 1;
+        let end = top + rows[top..].iter().position(|l| l.trim_start().starts_with('╰')).unwrap();
+        rows[top + 1..end].iter().map(|l| l.trim_start_matches(|c| c == '│' || c == ' ').trim_end_matches(['│', ' ']).to_string()).collect()
+    }
+
+    #[tokio::test]
+    async fn ask_user_question_typed_answer_edge_cases_render() {
+        let (mut app, _rx) = app();
+        let _rx2 = ask(&mut app);
+        // A word longer than the line is split, nothing lost; wide characters wrap by width.
+        let long = "x".repeat(70);
+        typ(&mut app, &format!("{long} 日本語のテキストを入力しています ")).await;
+        let s = screen(&mut app, 40, 40);
+        println!("{s}");
+        let body: String = card_rows(&s).concat();
+        assert_eq!(body.matches('x').count(), 70, "{s}");
+        assert!(body.replace(' ', "").contains("日本語のテキストを入力しています"), "{s}");
+        // Every row fits inside the frame (one symbol per cell here).
+        for l in s.lines().filter(|l| l.contains('│')) {
+            assert!(l.chars().count() <= 40 && l.ends_with('│'), "row overflows: {l}");
+        }
+        // The cursor follows a trailing space and a trailing new line onto the next row.
+        app.on_event(key(KeyCode::Enter, KeyModifiers::ALT)).await;
+        let s = screen(&mut app, 40, 40);
+        println!("{s}");
+        let rows = card_rows(&s);
+        assert_eq!(rows.last().map(|r| r.trim()), Some("▏"), "{s}");
+        // Backspace removes the new line again.
+        app.on_event(key(KeyCode::Backspace, KeyModifiers::NONE)).await;
+        assert!(!app.question.as_ref().unwrap().text.ends_with('\n'));
+    }
+
+    #[tokio::test]
+    async fn ask_user_question_tall_answer_keeps_cursor_in_view() {
+        let (mut app, _rx) = app();
+        let _rx2 = ask(&mut app);
+        for i in 0..30 {
+            typ(&mut app, &format!("line {i}")).await;
+            app.on_event(key(KeyCode::Enter, KeyModifiers::SHIFT)).await;
+        }
+        typ(&mut app, "the end").await;
+        let s = screen(&mut app, 60, 24);
+        println!("{s}");
+        // The card is clipped from the top: the title and the line being typed stay.
+        assert!(s.contains("Cache"), "{s}");
+        assert!(s.contains("the end▏"), "{s}");
+        assert!(s.contains("line 29"), "{s}");
+    }
+
+    #[tokio::test]
+    async fn plain_text_question_wraps_and_takes_newlines() {
+        let (mut app, _rx) = app();
+        let (client, mut rx) = acp::AcpClient::for_test();
+        app.client = Some(client);
+        let params = json!({"mode":"form","message":"Describe it","requestedSchema":{"type":"object","properties":{
+            "notes":{"type":"string","title":"Notes"}}}});
+        app.question = super::super::build_question(json!(7), &params);
+        typ(&mut app, "one two three four five six seven eight nine ten eleven twelve").await;
+        app.on_event(key(KeyCode::Enter, KeyModifiers::CONTROL)).await;
+        app.on_event(Event::Paste("pasted\nlines".into())).await;
+        let s = screen(&mut app, 40, 30);
+        println!("{s}");
+        let rows = card_rows(&s);
+        assert!(rows.iter().any(|r| r.starts_with("❯ one")) || rows.iter().any(|r| r.contains("one two")), "{s}");
+        assert!(rows.iter().any(|r| r.contains("twelve")) && rows.iter().any(|r| r.trim() == "pasted"), "{s}");
+        assert!(rows.iter().any(|r| r.trim() == "lines▏"), "{s}");
+        app.on_event(key(KeyCode::Enter, KeyModifiers::NONE)).await;
+        assert_eq!(
+            reply(&mut rx)["content"]["notes"],
+            json!("one two three four five six seven eight nine ten eleven twelve\npasted\nlines")
+        );
+    }
 }
