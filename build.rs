@@ -1,5 +1,6 @@
-//! Stamps the binary with the git commit it was built from, so the
-//! self-updater can ask GitHub whether `main` has moved past it.
+//! Stamps the binary with the git commit and branch it was built from, so the
+//! self-updater can ask GitHub whether the tracked branch has moved past it,
+//! and notice when you've switched to another branch.
 
 use std::path::Path;
 use std::process::Command;
@@ -77,6 +78,16 @@ fn main() {
     println!("cargo:rustc-env=BLUSH_GIT_SHA={sha}");
     println!("cargo:rustc-env=BLUSH_GIT_DIRTY={}", if dirty { "1" } else { "0" });
     println!("cargo:rustc-env=BLUSH_VERSION={long}");
+
+    // The updater builds from a detached checkout, so it names the branch
+    // itself; otherwise ask git (a detached HEAD leaves it unknown).
+    println!("cargo:rerun-if-env-changed=BLUSH_BUILD_BRANCH");
+    let branch = std::env::var("BLUSH_BUILD_BRANCH")
+        .ok()
+        .filter(|b| !b.trim().is_empty())
+        .or_else(|| git(&["rev-parse", "--abbrev-ref", "HEAD"]).filter(|b| b != "HEAD"))
+        .unwrap_or_default();
+    println!("cargo:rustc-env=BLUSH_GIT_BRANCH={}", branch.trim());
 
     // Re-stamp when the checked-out commit or the working tree changes.
     println!("cargo:rerun-if-changed=src");

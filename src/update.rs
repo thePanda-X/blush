@@ -6,6 +6,11 @@
 //! over the running executable and relaunched with the same arguments, all
 //! behind a full-screen animation. Any failure falls back to launching the
 //! current version.
+//!
+//! The tracked branch is the update channel (`main`, or `experimental` for
+//! features still being tried out). Binaries also remember the branch they
+//! were built from, so changing channels installs the other branch's tip even
+//! when it's older than this build.
 
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
@@ -25,6 +30,8 @@ use crate::config::{self, UpdateConfig};
 
 /// Commit this binary was built from ("" when built outside a git checkout).
 const BUILD_SHA: &str = env!("BLUSH_GIT_SHA");
+/// Branch this binary was built from ("" when unknown).
+const BUILD_BRANCH: &str = env!("BLUSH_GIT_BRANCH");
 /// Set to skip the launch-time check for one run.
 const SKIP_ENV: &str = "BLUSH_NO_UPDATE";
 /// Set on the relaunched process so it doesn't check again.
@@ -58,7 +65,7 @@ pub fn on_launch(cfg: &UpdateConfig) -> Option<i32> {
     if !io::stdout().is_terminal() || !io::stdin().is_terminal() {
         return None;
     }
-    let Ok(Status::Behind(rel)) = check(cfg, BUILD_SHA) else { return None };
+    let Ok(Status::Behind(rel)) = status(cfg) else { return None };
     if tools_missing().is_some() {
         return None;
     }
@@ -71,8 +78,7 @@ pub fn on_launch(cfg: &UpdateConfig) -> Option<i32> {
 /// `blush --update`: update now (even dev builds), then exit.
 pub fn run_now(cfg: &UpdateConfig) -> i32 {
     cleanup_old_binaries();
-    let status = if BUILD_SHA.is_empty() { Ok(Status::Unknown) } else { check(cfg, BUILD_SHA) };
-    let rel = match status {
+    let rel = match status(cfg) {
         Err(e) => {
             eprintln!("blush: couldn't check GitHub for updates: {e:#}");
             return 1;
@@ -152,6 +158,29 @@ fn subject(v: &serde_json::Value) -> String {
     v["commit"]["message"].as_str().unwrap_or_default().lines().next().unwrap_or_default().trim().to_string()
 }
 
+/// True when this build came from another branch than the one now tracked.
+fn switching(built: &str, tracked: &str) -> bool {
+    !built.is_empty() && built != tracked.trim()
+}
+
+/// Where this build stands against the tracked branch.
+fn status(cfg: &UpdateConfig) -> Result<Status> {
+    if BUILD_SHA.is_empty() {
+        return Ok(Status::Unknown);
+    }
+    if !switching(BUILD_BRANCH, &cfg.branch) {
+        return check(cfg, BUILD_SHA);
+    }
+    // Changed channel: install the other branch's tip, newer or not. A build
+    // with commits GitHub doesn't have stays put, like any other dev build.
+    let own = UpdateConfig { branch: BUILD_BRANCH.to_string(), ..cfg.clone() };
+    if matches!(check(&own, BUILD_SHA)?, Status::Diverged | Status::Unknown) {
+        return Ok(Status::Diverged);
+    }
+    let rel = latest(cfg)?;
+    Ok(if rel.sha == BUILD_SHA { Status::UpToDate } else { Status::Behind(rel) })
+}
+
 fn check(cfg: &UpdateConfig, base: &str) -> Result<Status> {
     let v = match api(&format!("{}/compare/{base}...{}", cfg.repo, cfg.branch)) {
         Ok(v) => v,
@@ -177,7 +206,8 @@ fn check(cfg: &UpdateConfig, base: &str) -> Result<Status> {
 }
 
 fn latest(cfg: &UpdateConfig) -> Result<Release> {
-    let v = api(&format!("{}/commits/{}", cfg.repo, cfg.branch))?;
+    let v = api(&format!("{}/commits/{}", cfg.repo, cfg.branch))
+        .with_context(|| format!("branch `{}` of {}", cfg.branch, cfg.repo))?;
     Ok(Release { sha: v["sha"].as_str().unwrap_or_default().to_string(), ahead_by: 0, message: subject(&v) })
 }
 
@@ -291,6 +321,8 @@ fn work(cfg: &UpdateConfig, sh: &Shared) -> Result<PathBuf> {
         .current_dir(&src)
         .args(["build", "--release", "--locked"])
         .env("CARGO_TARGET_DIR", &target_dir)
+        // The checkout is detached, so tell build.rs which channel this is.
+        .env("BLUSH_BUILD_BRANCH", cfg.branch.trim())
         // Make cargo print its "Building [===>  ] 57/248: crate" line even
         // though stderr is a pipe; that's what drives the progress bar.
         .env("CARGO_TERM_PROGRESS_WHEN", "always")
@@ -1008,6 +1040,16 @@ mod tests {
 
     fn shared() -> Arc<Shared> {
         Shared::new(&Release { sha: "abc".into(), ahead_by: 1, message: String::new() })
+    }
+
+    #[test]
+    fn switching_channels_needs_a_known_build_branch() {
+        assert!(switching("main", "experimental"));
+        assert!(switching("experimental", "main"));
+        assert!(!switching("main", "main"));
+        assert!(!switching("experimental", " experimental "));
+        // Old binaries and detached local builds don't know their branch.
+        assert!(!switching("", "experimental"));
     }
 
     #[test]

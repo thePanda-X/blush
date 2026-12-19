@@ -54,6 +54,8 @@ pub struct Search {
 
 /// Permission modes the settings modal cycles through for `agent.default_mode`.
 const DEFAULT_MODES: &[&str] = &["default", "acceptEdits", "plan", "auto", "bypassPermissions"];
+/// Branches the settings view offers as update channels.
+const UPDATE_CHANNELS: &[&str] = &["main", "experimental"];
 
 /// One row of the settings modal.
 pub struct SettingsItem {
@@ -1063,6 +1065,12 @@ impl App {
             SettingsItem { key: "mouse", label: "Mouse capture", value: onoff(ui.mouse), hint: "takes effect next launch" },
             SettingsItem { key: "auto_update", label: "Auto-update", value: onoff(self.config.update.auto), hint: "check GitHub on launch" },
             SettingsItem {
+                key: "update_channel",
+                label: "Update channel",
+                value: self.config.update.branch.trim().to_string(),
+                hint: "main is stable · experimental gets new features first",
+            },
+            SettingsItem {
                 key: "web_password",
                 label: "Web password",
                 value: if self.config.web.password.trim().is_empty() { "not set".into() } else { "••••••••".into() },
@@ -1148,6 +1156,12 @@ impl App {
                 let on = !self.config.update.auto;
                 self.config.update.auto = on;
                 Config::persist(|c| c.update.auto = on);
+            }
+            "update_channel" => {
+                let next = cycle(UPDATE_CHANNELS, self.config.update.branch.trim()).to_string();
+                self.config.update.branch = next.clone();
+                Config::persist(|c| c.update.branch = next.clone());
+                self.toast(format!("Switches to {next} on the next launch · blush --update to switch now"));
             }
             // Left/Right shouldn't throw away a password by accident.
             "web_password" if dir > 0 => self.web_password("generate"),
@@ -1548,6 +1562,22 @@ Stop it with `blush web down`.")));
         app.on_event(key(KeyCode::Left, KeyModifiers::NONE)).await;
         app.on_event(key(KeyCode::Left, KeyModifiers::NONE)).await;
         assert_eq!(app.config.agent.default_mode, "acceptEdits");
+    }
+
+    #[tokio::test]
+    async fn settings_switches_update_channel() {
+        let _guard = config_lock();
+        let (mut app, _rx) = app();
+        let i = app.settings_items().iter().position(|it| it.key == "update_channel").unwrap();
+        app.overlay = Overlay::Settings { sel: i };
+        let scr = screen(&mut app, 120, 34);
+        assert!(scr.contains("Update channel") && scr.contains("main"), "{scr}");
+        app.on_event(key(KeyCode::Enter, KeyModifiers::NONE)).await;
+        assert_eq!(app.config.update.branch, "experimental");
+        assert_eq!(Config::load().update.branch, "experimental", "saved to the (test) config file");
+        app.on_event(key(KeyCode::Right, KeyModifiers::NONE)).await;
+        assert_eq!(app.config.update.branch, "main");
+        assert_eq!(Config::load().update.branch, "main");
     }
 
     #[tokio::test]

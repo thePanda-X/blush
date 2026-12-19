@@ -103,6 +103,10 @@ expect a minute or two. Later updates are incremental.
   tree, and commits GitHub doesn't know about.
 - Run `blush --update` to update right away, or `blush --no-update` (or `BLUSH_NO_UPDATE=1`) to skip
   the check for one run. To turn it off for good, set `update.auto = false`.
+- Pick an update channel under **Update channel** in Settings (F2). `main` is the stable channel.
+  `experimental` gets bigger features first, and they may break things. Switching takes effect on
+  the next launch (or right away with `blush --update`), and that includes going back from
+  `experimental` to `main`.
 
 ## Usage
 
@@ -536,7 +540,7 @@ password = ""         # what browsers sign in with; empty = generate one (blush 
 [update]
 auto = true                  # check GitHub on launch and self-update
 repo = "thePanda-X/blush"    # where updates come from
-branch = "main"
+branch = "main"              # update channel: "main" (stable) or "experimental"
 ```
 
 > **Bring your own agent.** blush speaks plain ACP, so setting `agent.command` and `agent.args` lets
