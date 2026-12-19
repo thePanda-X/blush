@@ -4,7 +4,7 @@ import * as Collapsible from "@radix-ui/react-collapsible";
 import { memo, useDeferredValue, useMemo, useState } from "react";
 import { clock, duration, elapsed, useNow } from "../lib/format";
 import { highlight, langOf, renderMarkdown } from "../lib/markdown";
-import type { DiffLine, Entry, EntryOf } from "../lib/types";
+import type { DiffLine, Entry, EntryOf, ToolChild } from "../lib/types";
 import { cx, Diamond } from "./ui";
 
 const VERBS = new Set(["Read", "Edit", "Write", "Fetch", "Search", "Find", "List", "Grep", "Glob", "Delete", "Move", "Create", "Update", "Insert", "Replace", "Open", "View", "Run"]);
@@ -102,7 +102,7 @@ function diffCounts(e: EntryOf<"tool">): [number, number] | null {
   return any ? [ins, del] : null;
 }
 
-function ToolLabel({ e }: { e: EntryOf<"tool"> }) {
+function ToolLabel({ e }: { e: Pick<EntryOf<"tool">, "title" | "kind"> & { input: { command: string | null } | null } }) {
   const title = (e.title.split("\n")[0] ?? "").trim().replace(/`/g, "");
   if (e.kind === "execute") {
     const cmd = e.input?.command?.split("\n")[0] ?? title;
@@ -143,7 +143,8 @@ function ToolBlock({ e }: { e: EntryOf<"tool"> }) {
   const counts = diffCounts(e);
   const hasDiff = counts !== null;
   const texts = e.content.filter((c) => c.k !== "diff" && stripFences(c.text).trim());
-  const foldable = texts.length > 0 || !!e.input?.full;
+  const children = e.children ?? [];
+  const foldable = texts.length > 0 || !!e.input?.full || children.length > 0;
   const [open, setOpen] = useState(false);
   const took = live ? now - e.startedAt : e.ms;
   return (
@@ -164,12 +165,18 @@ function ToolBlock({ e }: { e: EntryOf<"tool"> }) {
               <span className="text-ins">+{counts[0]}</span> <span className="text-del">-{counts[1]}</span>
             </>
           )}
+          {children.length > 0 && (
+            <span className="ml-2 text-muted">
+              {children.length} {children.length === 1 ? "call" : "calls"}
+            </span>
+          )}
           {took !== null && (live || took >= 1000) && <span className="ml-2 text-dim">{live ? elapsed(took) : duration(took)}</span>}
           {failed && <span className="ml-2 text-bad">failed</span>}
           {foldable && <span className="ml-2 text-dim">{open ? "▾" : "▸"}</span>}
         </span>
       </button>
       {e.kind === "execute" && e.input?.description && <div className="truncate pl-[1.1em] text-muted">{e.input.description}</div>}
+      {children.length > 0 && <SubagentCalls calls={children} open={open} />}
       {e.content.map((c, i) => (c.k === "diff" ? <Diff key={i} path={c.path} lines={c.lines} full={open} /> : null))}
       {(open || (failed && texts.length > 0)) && (
         <div className="mt-1 space-y-1 pl-[1.1em]">
@@ -184,11 +191,42 @@ function ToolBlock({ e }: { e: EntryOf<"tool"> }) {
               {stripFences(c.k === "diff" ? "" : c.text)}
             </pre>
           ))}
-          {open && texts.length === 0 && !hasDiff && e.input?.full && (
+          {open && texts.length === 0 && !hasDiff && children.length === 0 && e.input?.full && (
             <pre className="overflow-auto rounded-md border border-line bg-raised px-3 py-2 text-[0.92em] whitespace-pre-wrap text-muted">{e.input.full}</pre>
           )}
         </div>
       )}
+    </div>
+  );
+}
+
+/** The calls a subagent made: the latest while folded, all of them when open. */
+function SubagentCalls({ calls, open }: { calls: ToolChild[]; open: boolean }) {
+  const liveNow = [...calls].reverse().find((c) => c.status === "pending" || c.status === "running");
+  const shown = open ? calls : [liveNow ?? calls[calls.length - 1]!];
+  return (
+    <div className="mt-0.5 border-l border-line pl-[0.8em] ml-[0.35em]" data-subagent-calls>
+      {shown.map((c) => (
+        <SubagentCall key={c.id} c={c} />
+      ))}
+      {!open && calls.length > 1 && <div className="text-dim">+{calls.length - 1} more</div>}
+    </div>
+  );
+}
+
+function SubagentCall({ c }: { c: ToolChild }) {
+  const live = c.status === "pending" || c.status === "running";
+  const failed = c.status === "failed";
+  const now = useNow(live);
+  const took = live ? now - c.startedAt : c.ms;
+  return (
+    <div className="flex min-w-0 items-baseline" data-status={c.status}>
+      <Diamond live={live} className={failed ? "text-bad" : live ? "text-accent" : "text-muted"} />
+      <span className="min-w-0 flex-1 truncate">
+        <ToolLabel e={c} />
+      </span>
+      {took !== null && (live || took >= 1000) && <span className="ml-2 shrink-0 text-dim">{live ? elapsed(took) : duration(took)}</span>}
+      {failed && <span className="ml-2 shrink-0 text-bad">failed</span>}
     </div>
   );
 }

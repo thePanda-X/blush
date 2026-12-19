@@ -654,16 +654,11 @@ impl App {
         let id = self.next_run_id();
         let key = format!("blush:shell:{id}");
         let tool = ToolCall {
-            id: key.clone(),
             title: cmd.clone(),
             kind: "execute".into(),
             status: ToolStatus::Running,
-            content: vec![],
             raw_input: json!({"command": cmd, "description": format!("! {} · the output goes to Claude with your next prompt", shell::name())}),
-            locations: vec![],
-            line: None,
-            started: Instant::now(),
-            ended: None,
+            ..ToolCall::new(key.clone())
         };
         let idx = self.transcript.push(Block::Tool(tool));
         self.transcript.entries[idx].fold = Fold::Expanded;

@@ -170,6 +170,15 @@ pub fn entry_json(e: &Entry) -> Value {
                 "locations": t.locations,
                 "startedAt": epoch_ms(t.started),
                 "ms": t.ended.map(|d| d.as_millis() as u64),
+                "children": t.children.iter().map(|c| json!({
+                    "id": c.id,
+                    "title": c.title,
+                    "kind": c.kind,
+                    "status": status(c.status),
+                    "input": input_summary(&c.raw_input),
+                    "startedAt": epoch_ms(c.started),
+                    "ms": c.ended.map(|d| d.as_millis() as u64),
+                })).collect::<Vec<_>>(),
             })
         }
         Block::Plan(items) => json!({
@@ -321,6 +330,10 @@ fn fingerprint(e: &Entry) -> u64 {
                 }
             }
             hash_value(&t.raw_input, &mut h);
+            for c in &t.children {
+                (&c.id, &c.title, &c.kind, status(c.status), c.ended).hash(&mut h);
+                hash_value(&c.raw_input, &mut h);
+            }
         }
         Block::Plan(items) => {
             5u8.hash(&mut h);

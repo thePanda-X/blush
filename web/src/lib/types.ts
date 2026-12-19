@@ -113,6 +113,17 @@ interface Base {
   at: number;
 }
 
+/** A call a subagent made, nested under its Agent call. */
+export type ToolChild = {
+  id: string;
+  title: string;
+  kind: string;
+  status: "pending" | "running" | "done" | "failed";
+  input: { command: string | null } | null;
+  startedAt: number;
+  ms: number | null;
+};
+
 export type Entry = Base &
   (
     | { k: "welcome" }
@@ -138,6 +149,8 @@ export type Entry = Base &
         locations: string[];
         startedAt: number;
         ms: number | null;
+        /** Calls a subagent made under this (Agent) call; absent from older hosts. */
+        children?: ToolChild[];
       }
     | { k: "plan"; items: { content: string; status: string }[] }
     | { k: "notice"; level: "info" | "warn" | "error" | "success"; text: string }

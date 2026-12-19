@@ -2684,6 +2684,11 @@ impl App {
         }
     }
 
+    /// Whether the entry is a call a subagent made calls under.
+    fn is_subagent(&self, idx: usize) -> bool {
+        matches!(self.transcript.entries.get(idx).map(|e| &e.block), Some(Block::Tool(t)) if !t.children.is_empty())
+    }
+
     fn set_fold(&mut self, idx: usize, fold: Fold) {
         if let Some((s, _)) = self.group_of(idx) {
             let open = self.transcript.entries[s].group_open;
@@ -3324,6 +3329,11 @@ impl App {
             KeyCode::Enter if self.selected.is_some_and(|i| self.is_collapsed_group(i)) => {
                 let i = self.selected.unwrap();
                 self.set_group_open(i, true);
+            }
+            // A subagent call folds in place, listing the calls it made.
+            KeyCode::Enter if self.selected.is_some_and(|i| self.is_subagent(i)) => {
+                let i = self.selected.unwrap();
+                self.toggle_fold(i);
             }
             KeyCode::Enter | KeyCode::Char('f') => self.open_viewer(),
             KeyCode::Char(c) if !ctrl && c.is_alphanumeric() => {

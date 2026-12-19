@@ -47,6 +47,7 @@ pub fn sections() -> Vec<Section> {
             ("← · → · h · l", "Collapse / expand the entry"),
             ("e · E", "Toggle the entry / every entry"),
             ("Enter · f", "Open the entry in the viewer"),
+            ("Enter on a subagent", "Show or hide the calls the subagent made (f opens the viewer)"),
             ("Shift+← · Shift+→ · H · L", "Previous / next turn"),
             ("g · G", "First / last entry"),
             ("Ctrl+U · Ctrl+D", "Half a page up / down"),

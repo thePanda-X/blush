@@ -367,7 +367,9 @@ pub fn group_summary(members: &[&Entry], ctx: &Ctx, open: bool) -> Line<'static>
                     failed += 1;
                 }
                 if matches!(t.status, ToolStatus::Pending | ToolStatus::Running) {
-                    live = Some(tool_label(t, th));
+                    // A subagent: what it's doing now, not just that it runs.
+                    let now = t.children.iter().rev().find(|c| matches!(c.status, ToolStatus::Pending | ToolStatus::Running));
+                    live = Some(tool_label(now.unwrap_or(t), th));
                 }
                 (t.started, t.ended)
             }
@@ -466,6 +468,10 @@ fn tool(entry: &Entry, t: &ToolCall, ctx: &Ctx) -> Rendered {
         meta.push(Span::styled(format!(" +{ins}"), Style::default().fg(th.diff_ins_fg)));
         meta.push(Span::styled(format!(" -{del}"), Style::default().fg(th.diff_del_fg)));
     }
+    if !t.children.is_empty() {
+        let n = t.children.len();
+        meta.push(Span::styled(format!("  {n} {}", if n == 1 { "call" } else { "calls" }), th.muted()));
+    }
     if live {
         meta.push(Span::styled(format!("  {}", human_duration(t.started.elapsed())), th.dim()));
     } else if let Some(d) = t.ended {
@@ -507,6 +513,10 @@ fn tool(entry: &Entry, t: &ToolCall, ctx: &Ctx) -> Rendered {
         }
     }
 
+    if !t.children.is_empty() {
+        lines.extend(subagent_calls(t, expanded, ctx));
+    }
+
     let mut has_diff = false;
     for c in &t.content {
         match c {
@@ -539,7 +549,7 @@ fn tool(entry: &Entry, t: &ToolCall, ctx: &Ctx) -> Rendered {
         }
     }
 
-    if expanded && t.content.is_empty() && !t.raw_input.is_null() && !has_diff {
+    if expanded && t.content.is_empty() && t.children.is_empty() && !t.raw_input.is_null() && !has_diff {
         let pretty = pretty_input(&t.raw_input);
         for l in pretty.lines().take(60) {
             lines.extend(hard_wrap(vec![Span::styled(sanitize(l), th.muted())], w, indent()));
@@ -547,6 +557,70 @@ fn tool(entry: &Entry, t: &ToolCall, ctx: &Ctx) -> Rendered {
     }
 
     Rendered { lines, band: false, header_rows: 1 }
+}
+
+/// The calls a subagent made: the latest one while folded, every one when
+/// expanded.
+fn subagent_calls(t: &ToolCall, expanded: bool, ctx: &Ctx) -> Vec<Line<'static>> {
+    const MAX_ROWS: usize = 300;
+    let th = ctx.theme;
+    let rail = Style::default().fg(blend(th.bg, th.gray, 0.6));
+    let row = |c: &ToolCall, lead: &'static str| {
+        let live = matches!(c.status, ToolStatus::Pending | ToolStatus::Running);
+        let failed = c.status == ToolStatus::Failed;
+        let mut spans = vec![Span::styled(lead, rail), bullet(th, ctx.tick, live, failed, th.accent, None)];
+        let mut meta = Vec::new();
+        if let Some((ins, del)) = diff_counts(c) {
+            meta.push(Span::styled(format!(" +{ins}"), Style::default().fg(th.diff_ins_fg)));
+            meta.push(Span::styled(format!(" -{del}"), Style::default().fg(th.diff_del_fg)));
+        }
+        let dur = if live { Some(c.started.elapsed()) } else { c.ended };
+        if let Some(d) = dur.filter(|d| live || d.as_secs_f64() >= 1.0) {
+            meta.push(Span::styled(format!("  {}", human_duration(d)), th.dim()));
+        }
+        if failed {
+            meta.push(Span::styled("  failed", Style::default().fg(th.error)));
+        }
+        let meta_w: usize = meta.iter().map(|s| crate::text::width(&s.content)).sum();
+        let mut left = ctx.width.saturating_sub(crate::text::width(lead) + 2 + meta_w + 1);
+        for mut s in tool_label(c, th) {
+            let w = crate::text::width(&s.content);
+            if w > left {
+                s.content = truncate(&s.content, left).into();
+                spans.push(s);
+                break;
+            }
+            left -= w;
+            spans.push(s);
+        }
+        spans.extend(meta);
+        Line::from(spans)
+    };
+
+    let n = t.children.len();
+    if !expanded {
+        // Folded: what the subagent is doing now (or did last).
+        let latest = t
+            .children
+            .iter()
+            .rev()
+            .find(|c| matches!(c.status, ToolStatus::Pending | ToolStatus::Running))
+            .unwrap_or(&t.children[n - 1]);
+        let mut lines = vec![row(latest, "  ⎿ ")];
+        if n > 1 {
+            lines.push(Line::from(Span::styled(format!("    +{} more · enter to expand", n - 1), th.dim())));
+        }
+        return lines;
+    }
+    let mut lines = Vec::new();
+    let skip = n.saturating_sub(MAX_ROWS);
+    if skip > 0 {
+        lines.push(Line::from(Span::styled(format!("  ┃ … {skip} earlier calls"), th.dim())));
+    }
+    for (i, c) in t.children.iter().enumerate().skip(skip) {
+        lines.push(row(c, if i + 1 == n { "  ┗ " } else { "  ┃ " }));
+    }
+    lines
 }
 
 fn pretty_input(v: &Value) -> String {
@@ -649,4 +723,36 @@ pub fn render_diff(
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Session, Transcript};
+    use serde_json::json;
+
+    fn text(r: &Rendered) -> Vec<String> {
+        r.lines.iter().map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect()).collect()
+    }
+
+    #[test]
+    fn subagent_call_lists_its_calls() {
+        let mut t = Transcript::new();
+        let mut s = Session::default();
+        let meta = json!({"claudeCode": {"parentToolUseId": "agent"}});
+        t.apply_update(&mut s, &json!({"sessionUpdate":"tool_call","toolCallId":"agent","title":"Explore the repo","kind":"think","status":"in_progress"}));
+        t.apply_update(&mut s, &json!({"sessionUpdate":"tool_call","toolCallId":"a","title":"Read src/a.rs","kind":"read","status":"completed","_meta":meta}));
+        t.apply_update(&mut s, &json!({"sessionUpdate":"tool_call","toolCallId":"b","title":"grep foo","kind":"search","status":"in_progress","_meta":meta}));
+        let theme = Theme::by_name("blush").unwrap();
+        let ctx = Ctx { theme: &theme, width: 80, tick: 0, selected: false };
+
+        let folded = text(&render(&t.entries[0], &ctx));
+        assert!(folded[0].contains("Agent Explore the repo") && folded[0].contains("2 calls"), "{folded:?}");
+        assert!(folded[1].contains("grep foo"), "the running call shows while folded: {folded:?}");
+        assert!(folded[2].contains("+1 more"), "{folded:?}");
+
+        t.entries[0].fold = Fold::Expanded;
+        let open = text(&render(&t.entries[0], &ctx));
+        assert!(open[1].contains("Read src/a.rs") && open[2].contains("grep foo"), "{open:?}");
+    }
 }

@@ -36,6 +36,37 @@ pub struct ToolCall {
     pub line: Option<u64>,
     pub started: Instant,
     pub ended: Option<Duration>,
+    /// Calls a subagent made while running this (`Agent`/`Task`) call, oldest
+    /// first. The adapter stamps them with `_meta.claudeCode.parentToolUseId`.
+    pub children: Vec<ToolCall>,
+}
+
+impl ToolCall {
+    pub fn new(id: String) -> ToolCall {
+        ToolCall {
+            id,
+            title: String::new(),
+            kind: "other".into(),
+            status: ToolStatus::Pending,
+            content: vec![],
+            raw_input: Value::Null,
+            locations: vec![],
+            line: None,
+            started: Instant::now(),
+            ended: None,
+            children: vec![],
+        }
+    }
+}
+
+/// The tool call a subagent made it under, if any.
+fn parent_tool_use_id(u: &Value) -> Option<String> {
+    u.get("_meta")?
+        .get("claudeCode")?
+        .get("parentToolUseId")?
+        .as_str()
+        .filter(|p| !p.is_empty())
+        .map(str::to_owned)
 }
 
 #[derive(Clone, Debug)]
@@ -154,7 +185,7 @@ impl Entry {
     pub fn foldable(&self) -> bool {
         match &self.block {
             Block::Thought { text, .. } => !text.trim().is_empty(),
-            Block::Tool(t) => !t.content.is_empty() || !t.raw_input.is_null(),
+            Block::Tool(t) => !t.content.is_empty() || !t.raw_input.is_null() || !t.children.is_empty(),
             Block::Plan(_) => true,
             _ => false,
         }
@@ -209,6 +240,19 @@ impl Entry {
             Block::Thought { text, .. } => text.clone(),
             Block::Tool(t) => {
                 let mut s = t.title.clone();
+                if !t.children.is_empty() {
+                    s.push_str("
+");
+                    for c in &t.children {
+                        let mark = match c.status {
+                            ToolStatus::Done => "✓",
+                            ToolStatus::Failed => "✗",
+                            _ => "…",
+                        };
+                        s.push_str(&format!("
+{mark} {}", c.title.lines().next().unwrap_or("")));
+                    }
+                }
                 for c in &t.content {
                     s.push_str("\n\n");
                     match c {
@@ -465,6 +509,10 @@ pub struct Effects {
 pub struct Transcript {
     pub entries: Vec<Entry>,
     pub tool_index: HashMap<String, usize>,
+    /// Subagent calls: their id -> the id of the top-level call (in
+    /// `tool_index`) they are nested under. Later updates to a call can lose
+    /// the parent stamp, so they are routed by this.
+    pub child_parent: HashMap<String, String>,
     /// Index of the plan entry for the current turn.
     pub plan_entry: Option<usize>,
     /// When the agent last produced something (thought timing).
@@ -521,6 +569,7 @@ impl Transcript {
         Transcript {
             entries: vec![],
             tool_index: HashMap::new(),
+            child_parent: HashMap::new(),
             plan_entry: None,
             last_activity: Instant::now(),
             show_thinking: true,
@@ -831,32 +880,20 @@ impl Transcript {
                     }
                 }
             }
-            "tool_call" => {
+            "tool_call" | "tool_call_update" => {
                 let id = s(u, "toolCallId");
-                if let Some(&idx) = self.tool_index.get(&id) {
-                    self.merge_tool(idx, u);
-                } else {
-                    let mut t = ToolCall {
-                        id: id.clone(),
-                        title: String::new(),
-                        kind: "other".into(),
-                        status: ToolStatus::Pending,
-                        content: vec![],
-                        raw_input: Value::Null,
-                        locations: vec![],
-                        line: None,
-                        started: Instant::now(),
-                        ended: None,
-                    };
-                    merge_tool_fields(&mut t, u);
-                    let idx = self.push(Block::Tool(t));
-                    self.tool_index.insert(id, idx);
+                if self.merge_child(&id, u) {
+                    return fx;
                 }
-            }
-            "tool_call_update" => {
-                let id = s(u, "toolCallId");
                 if let Some(&idx) = self.tool_index.get(&id) {
                     self.merge_tool(idx, u);
+                } else if kind == "tool_call" {
+                    let mut t = ToolCall::new(id.clone());
+                    merge_tool_fields(&mut t, u);
+                    if let Some(t) = self.adopt(u, t) {
+                        let idx = self.push(Block::Tool(t));
+                        self.tool_index.insert(id, idx);
+                    }
                 }
             }
             "async_task_spawned" | "async_task_progress" | "async_task_state_update" => {
@@ -963,6 +1000,34 @@ impl Transcript {
             _ => {}
         }
         fx
+    }
+
+    /// Nest a new call under the subagent call it came from. Hands it back
+    /// if it has no parent blush knows, so it goes top-level.
+    fn adopt(&mut self, u: &Value, child: ToolCall) -> Option<ToolCall> {
+        let Some(parent) = parent_tool_use_id(u) else { return Some(child) };
+        // A subagent's subagent nests under the outermost call.
+        let top = self.child_parent.get(&parent).cloned().unwrap_or(parent);
+        let Some(Entry { block: Block::Tool(t), rev, .. }) = self.tool_index.get(&top).and_then(|&i| self.entries.get_mut(i)) else {
+            return Some(child);
+        };
+        self.child_parent.insert(child.id.clone(), top);
+        t.children.push(child);
+        *rev = rev.wrapping_add(1);
+        None
+    }
+
+    /// Apply an update to a nested subagent call. False if `id` isn't one.
+    fn merge_child(&mut self, id: &str, u: &Value) -> bool {
+        let Some(top) = self.child_parent.get(id) else { return false };
+        let Some(&idx) = self.tool_index.get(top) else { return false };
+        let Some(e) = self.entries.get_mut(idx) else { return false };
+        let Block::Tool(t) = &mut e.block else { return false };
+        if let Some(c) = t.children.iter_mut().find(|c| c.id == id) {
+            merge_tool_fields(c, u);
+            e.touch();
+        }
+        true
     }
 
     fn merge_tool(&mut self, idx: usize, u: &Value) {
@@ -1081,5 +1146,68 @@ mod tests {
         let Block::Tool(tc) = &t.entries[2].block else { panic!() };
         assert_eq!(tc.status, ToolStatus::Done);
         assert_eq!(tc.content.len(), 1);
+    }
+
+    fn sub(update: &str, id: &str, parent: Option<&str>, extra: Value) -> Value {
+        let mut u = json!({"sessionUpdate": update, "toolCallId": id});
+        if let Some(p) = parent {
+            u["_meta"] = json!({"claudeCode": {"parentToolUseId": p}});
+        }
+        for (k, v) in extra.as_object().unwrap() {
+            u[k] = v.clone();
+        }
+        u
+    }
+
+    fn tool_at(t: &Transcript, i: usize) -> &ToolCall {
+        let Block::Tool(tc) = &t.entries[i].block else { panic!("entry {i} isn't a tool") };
+        tc
+    }
+
+    #[test]
+    fn subagent_calls_nest_under_their_agent_call() {
+        let mut t = Transcript::new();
+        let mut s = Session::default();
+        t.apply_update(&mut s, &sub("tool_call", "agent", None, json!({"title": "Explore the repo", "kind": "think", "status": "in_progress"})));
+        t.apply_update(&mut s, &sub("tool_call", "r1", Some("agent"), json!({"title": "Read a.rs", "kind": "read"})));
+        t.apply_update(&mut s, &sub("tool_call", "g1", Some("agent"), json!({"title": "grep foo", "kind": "search"})));
+        // Later updates can lose the stamp; they still find their call.
+        t.apply_update(&mut s, &sub("tool_call_update", "r1", None, json!({"status": "completed"})));
+        t.apply_update(&mut s, &sub("tool_call_update", "g1", Some("agent"), json!({"status": "failed"})));
+
+        assert_eq!(t.entries.len(), 1, "the subagent's calls stay out of the scrollback");
+        let a = tool_at(&t, 0);
+        let ids: Vec<_> = a.children.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, ["r1", "g1"]);
+        assert_eq!(a.children[0].status, ToolStatus::Done);
+        assert_eq!(a.children[1].status, ToolStatus::Failed);
+        assert!(t.entries[0].foldable());
+
+        // The Agent call itself still updates normally.
+        t.apply_update(&mut s, &sub("tool_call_update", "agent", None, json!({"status": "completed"})));
+        assert_eq!(tool_at(&t, 0).status, ToolStatus::Done);
+        assert!(t.entries[0].plain_text().contains("✓ Read a.rs"));
+    }
+
+    #[test]
+    fn subagent_calls_of_a_nested_subagent_go_to_the_outer_call() {
+        let mut t = Transcript::new();
+        let mut s = Session::default();
+        t.apply_update(&mut s, &sub("tool_call", "outer", None, json!({"title": "outer", "kind": "think"})));
+        t.apply_update(&mut s, &sub("tool_call", "inner", Some("outer"), json!({"title": "inner", "kind": "think"})));
+        t.apply_update(&mut s, &sub("tool_call", "x", Some("inner"), json!({"title": "Read x", "kind": "read"})));
+        assert_eq!(t.entries.len(), 1);
+        assert_eq!(tool_at(&t, 0).children.len(), 2);
+    }
+
+    #[test]
+    fn calls_with_an_unknown_parent_stay_top_level() {
+        let mut t = Transcript::new();
+        let mut s = Session::default();
+        t.apply_update(&mut s, &sub("tool_call", "x", Some("nobody"), json!({"title": "Read x", "kind": "read"})));
+        t.apply_update(&mut s, &sub("tool_call_update", "x", Some("nobody"), json!({"status": "completed"})));
+        assert_eq!(t.entries.len(), 1);
+        assert_eq!(tool_at(&t, 0).status, ToolStatus::Done);
+        assert!(tool_at(&t, 0).children.is_empty());
     }
 }
