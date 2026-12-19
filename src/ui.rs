@@ -1686,16 +1686,18 @@ fn draw_settings(f: &mut Frame, app: &App, th: &Theme, area: Rect, layout: &mut 
     let list_h = inner.height.saturating_sub(3) as usize;
     let start = sel.saturating_sub(list_h.saturating_sub(1));
     let w = inner.width as usize;
+    // Fit the longest value (e.g. `bypassPermissions`) plus a gap before the hint.
+    let value_w = items.iter().map(|it| it.value.chars().count()).max().unwrap_or(0).max(8) + 2;
     for (row, (i, it)) in items.iter().enumerate().skip(start).take(list_h).enumerate() {
         let y = inner.y + row as u16;
         let s = i == sel;
         let label = format!("{:<20}", it.label);
-        let value = format!("{:<10}", it.value);
+        let value = format!("{:<value_w$}", it.value);
         let mut l = Line::from(vec![
             Span::styled(if s { "▎" } else { " " }, th.accent()),
             Span::styled(format!(" {label}"), if s { Style::default().fg(th.text).add_modifier(Modifier::BOLD) } else { Style::default().fg(th.text) }),
             Span::styled(value, Style::default().fg(if it.value == "off" { th.gray } else { th.accent }).add_modifier(Modifier::BOLD)),
-            Span::styled(truncate(it.hint, w.saturating_sub(34)), th.muted()),
+            Span::styled(truncate(it.hint, w.saturating_sub(22 + value_w)), th.muted()),
         ]);
         if s {
             l = crate::text::pad_line(l, w, Style::default().bg(th.bg_hover)).style(Style::default().bg(th.bg_hover));
