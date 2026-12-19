@@ -4,7 +4,7 @@ import * as Checkbox from "@radix-ui/react-checkbox";
 import * as RadioGroup from "@radix-ui/react-radio-group";
 import * as Switch from "@radix-ui/react-switch";
 import { Check } from "lucide-react";
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { command } from "../lib/store";
 import type { Permission, Question, QuestionField } from "../lib/types";
 import { Button, cx } from "./ui";
@@ -127,15 +127,34 @@ function OtherBox({ id, multi, value, onChange }: { id: string; multi: boolean; 
       <label htmlFor={id} className="sr-only">
         Other
       </label>
-      <input
-        id={id}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        placeholder={multi ? "Add your own (optional)" : "Or type your own (optional)"}
-        className="h-9 w-full rounded-md border border-line bg-bg px-3 text-fg outline-none placeholder:text-muted focus:border-accent"
-        autoComplete="off"
-      />
+      <AnswerBox id={id} value={value} onChange={onChange} placeholder={multi ? "Add your own (optional)" : "Or type your own (optional)"} />
     </div>
+  );
+}
+
+const FIELD_SIZING = typeof CSS !== "undefined" && CSS.supports("field-sizing", "content");
+
+/** A typed answer: wraps, and grows with its text (Enter adds a line) up to a cap, then scrolls. */
+function AnswerBox({ id, value, onChange, placeholder }: { id: string; value: string; onChange: (v: string) => void; placeholder?: string }) {
+  const ref = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    // Browsers without field-sizing (older Safari) get measured instead.
+    if (!el || FIELD_SIZING) return;
+    el.style.height = "0px";
+    el.style.height = `${Math.min(el.scrollHeight + el.offsetHeight - el.clientHeight, 240)}px`;
+  }, [value]);
+  return (
+    <textarea
+      ref={ref}
+      id={id}
+      rows={1}
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      placeholder={placeholder}
+      className="field-sizing-content block max-h-60 min-h-10 w-full resize-none rounded-md border border-line bg-bg px-3 py-2 text-fg outline-none placeholder:text-muted focus:border-accent"
+      autoComplete="off"
+    />
   );
 }
 
@@ -245,13 +264,7 @@ function Field({ f, value, onChange }: { f: QuestionField; value: unknown; onCha
   return (
     <div>
       {head}
-      <input
-        id={id}
-        value={(value as string) ?? ""}
-        onChange={(e) => onChange(e.target.value)}
-        className="h-10 w-full rounded-md border border-line bg-bg px-3 text-fg outline-none focus:border-accent"
-        autoComplete="off"
-      />
+      <AnswerBox id={id} value={(value as string) ?? ""} onChange={onChange} />
     </div>
   );
 }

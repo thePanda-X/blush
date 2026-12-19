@@ -8,7 +8,8 @@
 //      saving screenshots to e2e/out/,
 //   4. stops the server with `blush web down`.
 //
-// Needs a debug build (`cargo build`) and `bun` on PATH (for the mock agent).
+// Needs a debug build (`cargo build`, or set BLUSH_EXE) and `bun` on PATH (for the mock agent).
+// E2E_ONLY=<regex> runs only the matching steps (plus shared setup).
 
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -24,7 +25,8 @@ const HOME = join(TMP, "home");
 const PROJ = join(TMP, "proj");
 const STATE = join(TMP, "mock-state.json");
 const MOCK_LOG = join(TMP, "mock.log");
-const EXE = join(ROOT, "target", "debug", process.platform === "win32" ? "blush.exe" : "blush");
+// BLUSH_EXE points at another build, e.g. while target/debug is busy running.
+const EXE = process.env.BLUSH_EXE ? resolve(process.env.BLUSH_EXE) : join(ROOT, "target", "debug", process.platform === "win32" ? "blush.exe" : "blush");
 const PORT = 4799;
 // Never let a test turn this computer off.
 const env = { ...process.env, BLUSH_HOME: HOME, BLUSH_NO_UPDATE: "1", BLUSH_POWER_DRY_RUN: "1" };
@@ -114,7 +116,11 @@ function stopTui() {
 
 const results: { name: string; ok: boolean; err?: string }[] = [];
 let current: Page | null = null;
+// E2E_ONLY=<regex> runs just the matching steps, plus the setup they all need.
+const ONLY = process.env.E2E_ONLY ? new RegExp(process.env.E2E_ONLY, "i") : null;
+const SETUP = /`blush web up` starts|locked without a password|typing the password unlocks|terminal session shows up|attach to the terminal session|phone: the printed LAN link|phone: attach shows|`blush web down`/;
 async function step(name: string, fn: () => Promise<void>) {
+  if (ONLY && !ONLY.test(name) && !SETUP.test(name)) return;
   const t = Date.now();
   try {
     await fn();
@@ -150,6 +156,28 @@ async function waitIdle(page: Page, timeout = 20_000) {
 }
 async function lastAgentText(page: Page) {
   return (await page.locator(".md").last().textContent()) ?? "";
+}
+/** A long "Other" answer with a new line: the box wraps and grows, and the text goes through whole. */
+async function longOtherAnswer(page: Page, name: string) {
+  await sendPrompt(page, "quiz me");
+  const card = page.locator("[data-card=question]");
+  await card.waitFor();
+  const box = card.locator("textarea#q-question_0_custom");
+  const before = (await box.boundingBox())!.height;
+  const long = "we already run Valkey for sessions, so reuse that cluster and keep one less thing to operate in production";
+  await box.fill(long);
+  await box.press("End");
+  await box.press("Enter");
+  await box.pressSequentially("second line");
+  const m = await box.evaluate((el: HTMLTextAreaElement) => ({ h: el.getBoundingClientRect().height, sw: el.scrollWidth, cw: el.clientWidth, sh: el.scrollHeight, ch: el.clientHeight }));
+  assert(m.h > before * 2, `box didn't grow: ${before}px -> ${m.h}px`);
+  assert(m.sw <= m.cw, `text runs off the side: scrollWidth ${m.sw} > ${m.cw}`);
+  assert(m.sh <= m.ch + 1, `text hidden inside the box: scrollHeight ${m.sh} > ${m.ch}`);
+  await shot(page, name);
+  await card.getByRole("button", { name: "Submit" }).click();
+  await waitIdle(page);
+  const txt = await lastAgentText(page);
+  assert(txt.includes(`"question_0_custom":"${long}\\nsecond line"`), txt);
 }
 async function pickMenu(page: Page, trigger: string, item: string | RegExp) {
   await page.locator(trigger).click();
@@ -368,7 +396,7 @@ async function main() {
     await card.getByText("Rust").click();
     await card.getByRole("checkbox", { name: "Linting" }).click();
     await card.getByRole("checkbox", { name: "Docs" }).click();
-    await card.locator("input#q-name").fill("blushy");
+    await card.locator("textarea#q-name").fill("blushy");
     await card.getByRole("switch").click();
     await shot(page, "desktop-08-question");
     await card.getByRole("button", { name: "Submit" }).click();
@@ -389,12 +417,14 @@ async function main() {
     await card.getByRole("button", { name: "Clear" }).click();
     assert((await card.locator("[data-preview]").count()) === 0, "preview still shown after Clear");
     // Answer with only typed text, leave the multi-select empty; Submit is enabled.
-    await card.locator("input#q-question_0_custom").fill("Valkey 8");
+    await card.locator("textarea#q-question_0_custom").fill("Valkey 8");
     await card.getByRole("button", { name: "Submit" }).click();
     await waitIdle(page);
     const txt = await lastAgentText(page);
     assert(txt.includes('{"action":"accept","content":{"question_0_custom":"Valkey 8"}}'), txt);
   });
+
+  await step("AskUserQuestion: a long Other answer wraps, grows and keeps new lines", () => longOtherAnswer(page, "desktop-10-long-other"));
 
   await step("question form: Decline", async () => {
     await sendPrompt(page, "ask again");
@@ -659,6 +689,28 @@ async function main() {
     await card.getByRole("button", { name: "Submit" }).tap();
     await waitIdle(mp);
     assert((await lastAgentText(mp)).includes('"lang":"ts"'), await lastAgentText(mp));
+  });
+
+  await step("phone: a long Other answer wraps, grows and keeps new lines", () => longOtherAnswer(mp, "pixel8-06-long-other"));
+
+  await step("phone without CSS field-sizing (older Safari): the Other box still grows", async () => {
+    const old = await phone.newPage();
+    await old.addInitScript(() => {
+      const supports = CSS.supports.bind(CSS);
+      CSS.supports = ((...a: [string, string?]) => (/field-sizing/.test(a[0]) ? false : supports(...(a as [string, string])))) as typeof CSS.supports;
+      document.addEventListener("DOMContentLoaded", () => {
+        const s = document.createElement("style");
+        s.textContent = "textarea { field-sizing: fixed !important; }";
+        document.head.append(s);
+      });
+    });
+    try {
+      await old.goto(mp.url());
+      await old.locator("textarea[aria-label=Prompt]").waitFor();
+      await longOtherAnswer(old, "pixel8-07-long-other-no-field-sizing");
+    } finally {
+      await old.close();
+    }
   });
 
   await step("phone: mode and model menus", async () => {
