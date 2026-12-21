@@ -43,7 +43,11 @@ impl App {
             "prompt" => {
                 let text = s(&v, "text");
                 if !text.trim().is_empty() {
-                    self.submit(text).await;
+                    match s(&v, "mode").as_str() {
+                        "steer" if self.responding => self.steer(text).await,
+                        "now" if self.responding => self.send_now(text).await,
+                        _ => self.submit(text).await,
+                    }
                 }
             }
             "cancel" => self.cancel_turn(),
@@ -87,6 +91,16 @@ impl App {
                     self.pump_queue();
                 }
                 "drop" if !self.queue.is_empty() => self.drop_queue(),
+                action @ ("remove" | "steer") => {
+                    let id = v.get("id").and_then(|i| i.as_u64());
+                    if let Some(i) = self.queue.iter().position(|q| Some(q.id) == id) {
+                        if action == "remove" {
+                            self.cancel_queued(i);
+                        } else {
+                            self.toggle_steer(i);
+                        }
+                    }
+                }
                 _ => {}
             },
             "quit" if self.web_hosted => self.should_quit = true,

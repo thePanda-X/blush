@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use serde_json::{Value, json};
 
-use super::{App, AppMsg, Focus, LOCAL_COMMANDS, Overlay, PickItem, PickerKind};
+use super::{App, AppMsg, Focus, LOCAL_COMMANDS, Outgoing, Overlay, PickItem, PickerKind};
 use crate::acp;
 use crate::attach;
 use crate::config::{Config, home_dir};
@@ -213,9 +213,12 @@ impl App {
                         .queue
                         .iter()
                         .enumerate()
-                        .map(|(i, (o, _))| format!("{}. {}", i + 1, crate::text::truncate(o.raw.lines().next().unwrap_or(""), 100)))
+                        .map(|(i, q)| {
+                            let kind = if q.steer { "  (steer)" } else { "" };
+                            format!("{}. {}{kind}", i + 1, crate::text::truncate(q.out.raw.lines().next().unwrap_or(""), 100))
+                        })
                         .collect();
-                    format!("Queued ({}{}):\n{}\n↑ on an empty prompt edits the last one", self.queue.len(), if self.queue_paused { ", on hold" } else { "" }, rows.join("\n"))
+                    format!("Queued ({}{}):\n{}\n↑ on an empty prompt opens the queue to edit, reorder or cancel", self.queue.len(), if self.queue_paused { ", on hold" } else { "" }, rows.join("\n"))
                 };
                 self.transcript.notice(Level::Info, msg);
             }
@@ -477,21 +480,26 @@ impl App {
         }
     }
 
-    /// Ctrl+Enter while Claude works: stop the turn and send this prompt next.
-    pub(super) async fn send_now(&mut self) {
-        let text = self.input.take();
+    /// The prompt for a steer or a send-now. Commands and `!` lines go the
+    /// usual way (and come back `None`).
+    async fn outgoing_for_queue(&mut self, text: String) -> Option<Outgoing> {
         self.completion = None;
         let trimmed = text.trim_end().to_string();
         if trimmed.starts_with('/') || trimmed.starts_with('!') {
             self.submit(text).await;
-            return;
+            return None;
         }
         super::save_history_line(&trimmed);
-        let out = self.outgoing_from(&trimmed);
-        let idx = self.transcript.push(Block::User { text: out.text.clone(), queued: true, tag: out.tag() });
-        // Several Ctrl+Enters before the stop lands go out in the order typed.
+        Some(self.outgoing_from(&trimmed))
+    }
+
+    /// Ctrl+Shift+Enter while Claude works: stop the turn and send this prompt next.
+    pub(super) async fn send_now(&mut self, text: String) {
+        let Some(out) = self.outgoing_for_queue(text).await else { return };
+        let q = self.queued(out.text.clone(), out, false);
+        // Several of these before the stop lands go out in the order typed.
         let at = self.send_now.min(self.queue.len());
-        self.queue.insert(at, (out, idx));
+        self.queue.insert(at, q);
         self.queue_paused = false;
         self.follow = true;
         self.send_now += 1;
@@ -499,48 +507,111 @@ impl App {
         self.toast("Stopping Claude to send this now");
     }
 
-    /// ↑ on an empty prompt with prompts queued: pull the last one back to edit.
-    pub(super) fn edit_last_queued(&mut self) {
-        let Some((out, idx)) = self.queue.pop_back() else { return };
-        self.remove_entry(idx);
+    /// Ctrl+Enter while Claude works: hand this to Claude after its next
+    /// tool call, without stopping the turn.
+    pub(super) async fn steer(&mut self, text: String) {
+        let Some(out) = self.outgoing_for_queue(text).await else { return };
+        if !self.steering {
+            let q = self.queued(out.text.clone(), out, false);
+            self.queue.push_back(q);
+            self.toast("This agent can't take messages mid-turn · queued for after it instead");
+            return;
+        }
+        let q = self.queued(out.text.clone(), out, true);
+        self.queue.push_back(q);
+        self.toast("Steering · Claude gets this after its next tool call");
+    }
+
+    /// ↑ on an empty prompt with prompts queued: into the queue panel.
+    pub(super) fn focus_queue(&mut self) {
+        self.focus = Focus::Queue;
+        self.queue_sel = self.queue.len().saturating_sub(1);
+    }
+
+    pub(super) async fn on_queue_key(&mut self, k: KeyEvent, shift: bool) {
+        if self.queue.is_empty() {
+            self.focus = Focus::Prompt;
+            return;
+        }
+        let last = self.queue.len() - 1;
+        let sel = self.queue_sel.min(last);
+        match k.code {
+            KeyCode::Up | KeyCode::Char('K') if shift || k.code == KeyCode::Char('K') => {
+                if sel > 0 {
+                    self.queue.swap(sel, sel - 1);
+                    self.queue_sel = sel - 1;
+                }
+            }
+            KeyCode::Down | KeyCode::Char('J') if shift || k.code == KeyCode::Char('J') => {
+                if sel < last {
+                    self.queue.swap(sel, sel + 1);
+                    self.queue_sel = sel + 1;
+                }
+            }
+            KeyCode::Up | KeyCode::Char('k') => self.queue_sel = sel.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j') => {
+                if sel == last {
+                    self.focus = Focus::Prompt;
+                } else {
+                    self.queue_sel = sel + 1;
+                }
+            }
+            KeyCode::Delete | KeyCode::Backspace | KeyCode::Char('x') | KeyCode::Char('d') => self.cancel_queued(sel),
+            KeyCode::Enter | KeyCode::Char('e') => self.edit_queued(sel),
+            KeyCode::Char('s') => self.toggle_steer(sel),
+            KeyCode::Esc | KeyCode::Tab => self.focus = Focus::Prompt,
+            _ => {}
+        }
+        if self.queue.is_empty() {
+            self.focus = Focus::Prompt;
+        }
+    }
+
+    /// Drop one queued prompt.
+    pub(super) fn cancel_queued(&mut self, i: usize) {
+        if self.queue.remove(i).is_none() {
+            return;
+        }
         if self.queue.is_empty() {
             self.queue_paused = false;
         }
-        let mut ctx = out.context;
-        ctx.append(&mut self.pending_context);
-        self.pending_context = ctx;
-        self.restore_prompt(&out.raw, out.images);
-        self.toast("Editing a queued prompt · Enter queues it again, Ctrl+C drops it");
+        self.queue_sel = self.queue_sel.min(self.queue.len().saturating_sub(1));
+        self.toast("Queued prompt cancelled");
     }
 
-    /// Remove one scrollback entry, keeping every stored index valid.
-    fn remove_entry(&mut self, idx: usize) {
-        if idx >= self.transcript.entries.len() {
+    /// Pull a queued prompt back into the editor. Whatever was being typed
+    /// goes to the stash rather than being lost.
+    pub(super) fn edit_queued(&mut self, i: usize) {
+        if !self.input.is_empty() {
+            if self.stash.is_some() {
+                self.toast("Clear the prompt first: it has text and the stash is taken");
+                return;
+            }
+            let text = self.input.take();
+            self.stash = Some((text, self.attachments.items.drain(..).collect()));
+        }
+        let Some(q) = self.queue.remove(i) else { return };
+        if self.queue.is_empty() {
+            self.queue_paused = false;
+        }
+        self.focus = Focus::Prompt;
+        let mut ctx = q.out.context;
+        ctx.append(&mut self.pending_context);
+        self.pending_context = ctx;
+        self.restore_prompt(&q.out.raw, q.out.images);
+        self.toast("Editing a queued prompt · Enter queues it again, Ctrl+Enter steers");
+    }
+
+    /// Switch a queued prompt between "after the turn" and "after the next tool call".
+    pub(super) fn toggle_steer(&mut self, i: usize) {
+        if !self.steering {
+            self.toast("This agent can't take messages mid-turn");
             return;
         }
-        self.transcript.entries.remove(idx);
-        let shift = |v: &mut usize| {
-            if *v > idx {
-                *v -= 1;
-            }
-        };
-        self.transcript.tool_index.values_mut().for_each(shift);
-        if let Some(p) = self.transcript.plan_entry.as_mut() {
-            shift(p);
-        }
-        for q in self.queue.iter_mut() {
-            shift(&mut q.1);
-        }
-        self.selected = match self.selected {
-            Some(s) if s == idx => None,
-            Some(mut s) => {
-                shift(&mut s);
-                Some(s)
-            }
-            None => None,
-        };
-        self.search = None;
-        self.invalidate_all();
+        let Some(q) = self.queue.get_mut(i) else { return };
+        q.steer = !q.steer;
+        let msg = if q.steer { "Steer · goes in after Claude's next tool call" } else { "Queued · goes out when the turn ends" };
+        self.toast(msg);
     }
 
     pub(super) fn has_snapshots(&self) -> bool {
@@ -959,7 +1030,8 @@ impl App {
     }
 
     /// What the tasks pane lists: running tools and subagents, background
-    /// commands Claude started, a `!` command, side questions, queued prompts.
+    /// commands Claude started, a `!` command, side questions. (Queued prompts
+    /// have their own panel.)
     pub fn task_rows(&self) -> Vec<TaskRow> {
         let mut rows = Vec::new();
         let mut background = Vec::new();
@@ -1015,13 +1087,6 @@ impl App {
         }
         for b in &self.btw {
             rows.push(TaskRow { kind: "btw", label: b.question.clone(), since: Some(b.started.elapsed()) });
-        }
-        for (o, _) in &self.queue {
-            rows.push(TaskRow {
-                kind: if self.queue_paused { "on hold" } else { "queued" },
-                label: o.raw.lines().next().unwrap_or("").to_string(),
-                since: None,
-            });
         }
         rows
     }
@@ -1300,7 +1365,7 @@ Stop it with `blush web down`.")));
         let (mut app, _rx) = app();
         let reply = crate::perf_bench::sample_reply(2);
         for i in 0..1000 {
-            app.transcript.push(Block::User { text: format!("prompt {i}"), queued: false, tag: None });
+            app.transcript.push(Block::User { text: format!("prompt {i}"), tag: None });
             app.transcript.push(Block::Agent { text: reply.clone() });
             app.transcript.push(Block::Notice { level: crate::model::Level::Info, text: format!("note {i}") });
         }
@@ -1423,20 +1488,53 @@ Stop it with `blush web down`.")));
     }
 
     #[tokio::test]
-    async fn queued_prompts_come_back_for_editing() {
+    async fn queued_prompts_wait_in_the_panel_and_come_back_for_editing() {
         let (mut app, _rx) = app();
         // Not connected: prompts queue.
         app.submit("first".into()).await;
         app.submit("_ second".into()).await;
         assert_eq!(app.queue.len(), 2);
+        assert!(!app.transcript.entries.iter().any(|e| matches!(e.block, Block::User { .. })), "queued prompts stay out of the transcript");
+        let scr = screen(&mut app, 100, 30);
+        assert!(scr.contains("Queue  2") && scr.contains("next      first"), "{scr}");
+        // ↑ on an empty prompt opens the panel on the last one; Enter edits it.
         app.on_event(key(KeyCode::Up, KeyModifiers::NONE)).await;
+        assert_eq!((app.focus, app.queue_sel), (Focus::Queue, 1));
+        app.on_event(key(KeyCode::Enter, KeyModifiers::NONE)).await;
         assert_eq!(app.input.text, "_ second");
+        assert_eq!(app.focus, Focus::Prompt);
         assert_eq!(app.queue.len(), 1);
-        let queued = app.transcript.entries.iter().filter(|e| matches!(e.block, Block::User { queued: true, .. })).count();
-        assert_eq!(queued, 1);
-        // The remaining queued entry still points at its transcript row.
-        let (_, idx) = &app.queue[0];
-        assert!(matches!(&app.transcript.entries[*idx].block, Block::User { text, .. } if text == "first"));
+    }
+
+    #[tokio::test]
+    async fn queue_panel_cancels_reorders_and_switches_to_steer() {
+        let (mut app, _rx) = app();
+        app.steering = true;
+        for p in ["one", "two", "three"] {
+            app.submit(p.into()).await;
+        }
+        let order = |app: &App| app.queue.iter().map(|q| q.out.text.clone()).collect::<Vec<_>>();
+        app.on_event(key(KeyCode::Up, KeyModifiers::NONE)).await;
+        app.on_event(key(KeyCode::Up, KeyModifiers::SHIFT)).await;
+        assert_eq!(order(&app), ["one", "three", "two"]);
+        assert_eq!(app.queue_sel, 1);
+        app.on_event(key(KeyCode::Char('s'), KeyModifiers::NONE)).await;
+        assert!(app.queue[1].steer);
+        assert!(screen(&mut app, 100, 30).contains("steer     three"));
+        app.on_event(key(KeyCode::Up, KeyModifiers::NONE)).await;
+        app.on_event(key(KeyCode::Delete, KeyModifiers::NONE)).await;
+        assert_eq!(order(&app), ["three", "two"]);
+        // ↓ past the last row goes back to the prompt.
+        app.on_event(key(KeyCode::Down, KeyModifiers::NONE)).await;
+        app.on_event(key(KeyCode::Down, KeyModifiers::NONE)).await;
+        assert_eq!(app.focus, Focus::Prompt);
+        // Cancelling the last one leaves the panel.
+        app.on_event(key(KeyCode::Up, KeyModifiers::NONE)).await;
+        app.on_event(key(KeyCode::Char('x'), KeyModifiers::NONE)).await;
+        app.on_event(key(KeyCode::Char('x'), KeyModifiers::NONE)).await;
+        assert!(app.queue.is_empty());
+        assert_eq!(app.focus, Focus::Prompt);
+        assert!(!screen(&mut app, 100, 30).contains("Queue  "));
     }
 
     #[tokio::test]
@@ -1444,18 +1542,103 @@ Stop it with `blush web down`.")));
         let (mut app, _rx) = app();
         app.submit("later".into()).await;
         app.responding = true;
+        let force = KeyModifiers::CONTROL | KeyModifiers::SHIFT;
         typ(&mut app, "urgent").await;
-        app.on_event(key(KeyCode::Enter, KeyModifiers::CONTROL)).await;
-        assert_eq!(app.queue.front().map(|(o, _)| o.text.as_str()), Some("urgent"));
+        app.on_event(key(KeyCode::Enter, force)).await;
+        assert_eq!(app.queue.front().map(|q| q.out.text.as_str()), Some("urgent"));
         assert_eq!(app.send_now, 1);
         typ(&mut app, "also urgent").await;
-        app.on_event(key(KeyCode::Enter, KeyModifiers::CONTROL)).await;
-        let order: Vec<&str> = app.queue.iter().map(|(o, _)| o.text.as_str()).collect();
+        app.on_event(key(KeyCode::Enter, force)).await;
+        let order: Vec<&str> = app.queue.iter().map(|q| q.out.text.as_str()).collect();
         assert_eq!(order, ["urgent", "also urgent", "later"]);
         app.cancelling = true;
         app.on_msg(AppMsg::PromptDone(Ok(json!({"stopReason": "cancelled"})))).await;
         assert!(!app.queue_paused, "a send-now stop must not hold the queue");
         assert_eq!(app.send_now, 0);
+    }
+
+    /// A connected app in the middle of a turn, with an agent that steers.
+    fn steering_app() -> (App, tokio::sync::mpsc::UnboundedReceiver<AppMsg>, tokio::sync::mpsc::UnboundedReceiver<String>) {
+        let (mut app, rx) = app();
+        let (client, out) = acp::AcpClient::for_test();
+        app.client = Some(client);
+        app.conn = super::super::Conn::Ready;
+        app.session.id = Some("s".into());
+        app.steering = true;
+        app.responding = true;
+        app.config.features.timeline = false;
+        app.config.features.narrator = false;
+        (app, rx, out)
+    }
+
+    fn update(app: &mut App, u: Value) {
+        app.apply_session_update(&u);
+    }
+
+    fn sent(out: &mut tokio::sync::mpsc::UnboundedReceiver<String>) -> Vec<Value> {
+        std::iter::from_fn(|| out.try_recv().ok()).map(|l| serde_json::from_str(&l).unwrap()).collect()
+    }
+
+    #[tokio::test]
+    async fn steers_go_in_after_the_next_tool_call() {
+        let (mut app, _rx, mut out) = steering_app();
+        update(&mut app, json!({"sessionUpdate": "tool_call", "toolCallId": "a", "title": "Run", "status": "in_progress"}));
+        update(&mut app, json!({"sessionUpdate": "tool_call", "toolCallId": "b", "title": "Read", "status": "in_progress"}));
+        typ(&mut app, "use tabs").await;
+        app.on_event(key(KeyCode::Enter, KeyModifiers::CONTROL)).await;
+        assert!(app.queue[0].steer);
+        assert!(screen(&mut app, 100, 30).contains("steer     use tabs"));
+        // One of two tools done: still waiting.
+        update(&mut app, json!({"sessionUpdate": "tool_call_update", "toolCallId": "a", "status": "completed"}));
+        tokio::task::yield_now().await;
+        assert_eq!(app.queue.len(), 1);
+        update(&mut app, json!({"sessionUpdate": "tool_call_update", "toolCallId": "b", "status": "completed"}));
+        assert!(app.queue.is_empty());
+        let last = app.transcript.entries.last().map(|e| &e.block);
+        assert!(matches!(last, Some(Block::User { text, tag: Some(t) }) if text == "use tabs" && t == "steer"));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let msgs = sent(&mut out);
+        let steer = msgs.iter().find(|m| m["method"] == "_session/steering").expect("no steer sent");
+        assert_eq!(steer["params"]["prompt"][0]["text"], "use tabs");
+        assert_eq!(steer["params"]["_meta"]["steering"]["idleBehavior"], "promptRequired");
+        assert!(!msgs.iter().any(|m| m["method"] == "session/prompt"));
+    }
+
+    #[tokio::test]
+    async fn steers_left_at_the_end_of_a_turn_go_out_first() {
+        let (mut app, _rx, mut out) = steering_app();
+        app.submit("queued".into()).await;
+        typ(&mut app, "steer me").await;
+        app.on_event(key(KeyCode::Enter, KeyModifiers::CONTROL)).await;
+        app.on_msg(AppMsg::PromptDone(Ok(json!({"stopReason": "end_turn"})))).await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let prompt = sent(&mut out).into_iter().find(|m| m["method"] == "session/prompt").expect("nothing sent");
+        assert_eq!(prompt["params"]["prompt"][0]["text"], "steer me");
+        assert_eq!(app.queue.iter().map(|q| (q.out.text.as_str(), q.steer)).collect::<Vec<_>>(), [("queued", false)]);
+    }
+
+    #[tokio::test]
+    async fn a_steer_that_finds_the_turn_over_goes_out_as_a_prompt() {
+        let (mut app, _rx, mut out) = steering_app();
+        let q = app.queued("late".into(), Outgoing::plain("late".into()), true);
+        let q = super::super::Queued { shown: true, ..q };
+        app.responding = false;
+        app.on_msg(AppMsg::Steered(q, Ok(json!({"outcome": "promptRequired"})))).await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let prompt = sent(&mut out).into_iter().find(|m| m["method"] == "session/prompt").expect("nothing sent");
+        assert_eq!(prompt["params"]["prompt"][0]["text"], "late");
+        // Already in the transcript: not shown twice.
+        let users = app.transcript.entries.iter().filter(|e| matches!(e.block, Block::User { .. })).count();
+        assert_eq!(users, 0);
+    }
+
+    #[tokio::test]
+    async fn without_steering_ctrl_enter_queues() {
+        let (mut app, _rx, _out) = steering_app();
+        app.steering = false;
+        typ(&mut app, "later then").await;
+        app.on_event(key(KeyCode::Enter, KeyModifiers::CONTROL)).await;
+        assert!(!app.queue[0].steer);
     }
 
     #[tokio::test]
@@ -1519,7 +1702,8 @@ Stop it with `blush web down`.")));
         app.on_event(key(KeyCode::Char('b'), KeyModifiers::CONTROL)).await;
         app.submit("queued thing".into()).await;
         let scr = screen(&mut app, 100, 30);
-        assert!(scr.contains("Tasks  1") && scr.contains("queued     queued thing"), "{scr}");
+        assert!(scr.contains("Tasks") && scr.contains("nothing running"), "{scr}");
+        assert!(scr.contains("Queue  1") && scr.contains("next      queued thing"), "{scr}");
         // Tiny terminals drop the panes rather than the scrollback.
         for h in 8u16..14 {
             screen(&mut app, 40, h);

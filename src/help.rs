@@ -30,10 +30,11 @@ pub fn sections() -> Vec<Section> {
     vec![
         section("Prompt", &[
             ("Enter", "Send; queues while Claude is responding"),
-            ("Ctrl+Enter", "Send now: stop the turn and send this next"),
+            ("Ctrl+Enter", "Steer: in after Claude's next tool call"),
+            ("Ctrl+Shift+Enter", "Stop the turn and send this now"),
             ("Shift+Enter · Ctrl+J", "New line (also Alt+Enter, or \\ then Enter)"),
             ("↑ · ↓", "Move between lines, then through history"),
-            ("↑ on an empty prompt", "Edit the last queued prompt"),
+            ("↑ on an empty prompt", "Open the queue: edit, cancel, reorder"),
             ("Shift+Tab", "Cycle the permission mode"),
             ("Esc Esc", "Clear the prompt, or rewind files when empty"),
             ("Ctrl+S", "Stash the prompt, or bring it back"),

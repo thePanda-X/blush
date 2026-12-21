@@ -92,8 +92,10 @@ export interface Status {
   used: number;
   size: number;
   cost: number | null;
-  queue: string[];
+  queue: Queued[];
   queuePaused: boolean;
+  /** The agent takes messages mid-turn (Ctrl+Enter steers). */
+  steering: boolean;
   permissions: Permission[];
   question: Question | null;
   commands: { name: string; description: string; hint: string }[];
@@ -127,7 +129,7 @@ export type ToolChild = {
 export type Entry = Base &
   (
     | { k: "welcome" }
-    | { k: "user"; text: string; queued: boolean; tag: string | null }
+    | { k: "user"; text: string; tag: string | null }
     | { k: "agent"; text: string }
     | { k: "thought"; text: string; startedAt: number; ms: number | null }
     | {
@@ -159,3 +161,7 @@ export type Entry = Base &
   );
 
 export type EntryOf<K extends Entry["k"]> = Extract<Entry, { k: K }>;
+
+/** A prompt waiting its turn. A steer goes into the running turn after
+ *  Claude's next tool call; the rest go out when the turn ends. */
+export type Queued = { id: number; text: string; steer: boolean };

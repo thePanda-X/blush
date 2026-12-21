@@ -39,6 +39,8 @@ pub enum AppMsg {
     SessionReady { result: Value, kind: SessionKind },
     SessionFailed(String),
     PromptDone(Result<Value, RpcError>),
+    /// A steer sent into the running turn replied.
+    Steered(Queued, Result<Value, RpcError>),
     /// (requested mode, mode to restore on failure, result)
     ModeSet(String, String, Result<Value, RpcError>),
     /// (option id and value to restore on failure, result)
@@ -87,6 +89,22 @@ pub struct Outgoing {
     pub context: Vec<String>,
     /// Images attached with `[Image #n]` placeholders.
     pub images: Vec<Attached>,
+}
+
+/// A prompt waiting its turn, shown in the queue panel above the prompt.
+/// It joins the transcript only when it goes out.
+#[derive(Clone, Debug)]
+pub struct Queued {
+    pub id: u64,
+    pub out: Outgoing,
+    /// What the transcript shows when it goes out.
+    pub display: String,
+    /// Goes into the running turn after Claude's next tool call, rather than
+    /// waiting for the turn to end.
+    pub steer: bool,
+    /// Already in the transcript: a steer that found the turn over, so it
+    /// goes out as the next prompt instead.
+    pub shown: bool,
 }
 
 impl Outgoing {
@@ -147,6 +165,8 @@ pub enum Conn {
 pub enum Focus {
     Prompt,
     Scrollback,
+    /// The queue panel above the prompt: `queue_sel` is the row.
+    Queue,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -400,7 +420,11 @@ pub struct App {
     pub turn_started: Option<Instant>,
     pub turn_chars: usize,
     pub last_turn: Option<(Duration, usize)>,
-    pub queue: VecDeque<(Outgoing, usize)>,
+    pub queue: VecDeque<Queued>,
+    /// The selected row of the queue panel, while it has focus.
+    pub queue_sel: usize,
+    /// The agent can take a message into a running turn (`_session/steering`).
+    pub steering: bool,
     /// Override tag of the running turn ("haiku", "max effort").
     pub turn_tag: Option<String>,
     /// Text of the prompt that started the running turn.
@@ -483,7 +507,7 @@ pub struct App {
     pub pending_context: Vec<String>,
     /// `/btw` questions in flight.
     pub btw: Vec<Btw>,
-    /// Counter for run ids (shell commands, side questions).
+    /// Counter for run ids (shell commands, side questions, queued prompts).
     pub run_seq: u64,
     /// Find in scrollback (Ctrl+F or / in the scrollback).
     pub search: Option<Search>,
@@ -521,7 +545,7 @@ pub const LOCAL_COMMANDS: &[(&str, &str)] = &[
     ("redo", "Restore files to the next snapshot"),
     ("after", "Queue a task to run when Claude finishes"),
     ("btw", "Ask a side question without interrupting (answered in a fork)"),
-    ("queue", "List queued prompts (↑ on an empty prompt edits the last one)"),
+    ("queue", "List queued prompts (↑ on an empty prompt opens the queue)"),
     ("tasks", "List running tools, background commands and queued prompts"),
     ("bg", "Background tasks: list them, follow their output, stop them"),
     ("find", "Search the scrollback"),
@@ -595,6 +619,8 @@ impl App {
             turn_chars: 0,
             last_turn: None,
             queue: VecDeque::new(),
+            queue_sel: 0,
+            steering: false,
             turn_tag: None,
             turn_prompt: String::new(),
             narrator: Narrator::default(),
@@ -934,6 +960,7 @@ impl App {
             AppMsg::Connected(client, init) => {
                 self.starting = false;
                 self.agent_caps = init.get("agentCapabilities").cloned().unwrap_or(Value::Null);
+                self.steering = init.pointer("/_meta/steering/supported").and_then(|v| v.as_bool()) == Some(true);
                 if let Some(info) = init.get("agentInfo") {
                     let t = s(info, "title");
                     let n = s(info, "name");
@@ -1006,6 +1033,7 @@ impl App {
                 self.transcript.notice(Level::Error, format!("Couldn't open session: {e}"));
             }
             AppMsg::PromptDone(res) => self.on_prompt_done(res),
+            AppMsg::Steered(q, res) => self.on_steered(q, res),
             AppMsg::ModeSet(mode, prev, res) => {
                 if let Err(e) = res {
                     if self.session.mode == mode {
@@ -1245,6 +1273,11 @@ impl App {
             self.on_turn_finished_notify(took);
         }
         self.turns_done += 1;
+        // Steers still waiting for a tool call go out first, as prompts.
+        let (mut steers, rest): (VecDeque<Queued>, VecDeque<Queued>) = std::mem::take(&mut self.queue).into_iter().partition(|q| q.steer);
+        steers.iter_mut().for_each(|q| q.steer = false);
+        steers.extend(rest);
+        self.queue = steers;
         let send_now = std::mem::take(&mut self.send_now) > 0;
         if cancelled && !self.queue.is_empty() && !send_now {
             self.queue_paused = true;
@@ -1444,6 +1477,12 @@ impl App {
         let fx = self.transcript.apply_update(&mut self.session, u);
         if self.responding {
             self.turn_chars += fx.output_chars;
+        }
+        if s(u, "sessionUpdate") == "tool_call_update"
+            && matches!(s(u, "status").as_str(), "completed" | "failed")
+            && self.transcript.tool_index.contains_key(&s(u, "toolCallId"))
+        {
+            self.on_tool_boundary();
         }
         if fx.title_changed {
             self.update_title();
@@ -1734,11 +1773,9 @@ impl App {
     /// Show `display` as the user's prompt and send `out` now, or queue it
     /// if Claude is busy.
     fn enqueue(&mut self, display: String, out: Outgoing) {
-        let tag = out.tag();
         if self.busy() || !self.session_ready() || self.queue_paused {
-            let idx = self.transcript.push(Block::User { text: display, queued: true, tag });
-            self.queue.push_back((out, idx));
-            self.follow = true;
+            let q = self.queued(display, out, false);
+            self.queue.push_back(q);
             if self.queue_paused {
                 self.queue_paused = false;
                 self.pump_queue();
@@ -1749,80 +1786,91 @@ impl App {
             }
             return;
         }
-        let idx = self.transcript.push(Block::User { text: display, queued: false, tag });
-        self.send_prompt(out, idx);
+        let tag = out.tag();
+        self.transcript.push(Block::User { text: display, tag });
+        self.send_prompt(out);
+    }
+
+    fn queued(&mut self, display: String, out: Outgoing, steer: bool) -> Queued {
+        self.run_seq += 1;
+        Queued { id: self.run_seq, out, display, steer, shown: false }
     }
 
     fn pump_queue(&mut self) {
         if self.busy() || !self.session_ready() || self.queue_paused {
             return;
         }
-        if let Some((out, idx)) = self.queue.pop_front() {
-            // Move the queued entry to the end so the transcript order stays true.
-            if idx < self.transcript.entries.len() {
-                if let Block::User { queued, .. } = &mut self.transcript.entries[idx].block {
-                    *queued = false;
-                }
-                self.transcript.entries[idx].touch();
-                if idx + 1 != self.transcript.entries.len() {
-                    let e = self.transcript.entries.remove(idx);
-                    self.transcript.entries.push(e);
-                    // Fix up indices that shifted.
-                    let last = self.transcript.entries.len() - 1;
-                    self.selected = self.selected.map(|s| if s == idx { last } else if s > idx { s - 1 } else { s });
-                    for v in self.transcript.tool_index.values_mut() {
-                        if *v > idx {
-                            *v -= 1;
-                        }
-                    }
-                    for q in self.queue.iter_mut() {
-                        if q.1 > idx {
-                            q.1 -= 1;
-                        }
-                    }
-                    if let Some(p) = self.transcript.plan_entry.as_mut() {
-                        if *p > idx {
-                            *p -= 1;
-                        }
-                    }
-                }
-            }
-            let new_idx = self.transcript.entries.len() - 1;
-            self.send_prompt(out, new_idx);
+        let Some(q) = self.queue.pop_front() else { return };
+        if !q.shown {
+            let tag = q.out.tag();
+            self.transcript.push(Block::User { text: q.display, tag });
+        }
+        if !self.queue.is_empty() {
+            let n = self.queue.len();
+            self.toast(format!("Sending the next queued prompt · {n} more queued"));
+        }
+        self.send_prompt(q.out);
+    }
+
+    /// Discard every queued prompt.
+    fn drop_queue(&mut self) {
+        self.queue_paused = false;
+        let n = self.queue.len();
+        self.queue.clear();
+        self.toast(format!("Dropped {n} queued prompt{}", if n == 1 { "" } else { "s" }));
+    }
+
+    /// Claude finished a tool call and nothing else is running: the moment
+    /// to hand it the steers, as it reads the results and carries on.
+    fn on_tool_boundary(&mut self) {
+        if !self.responding || self.cancelling || !self.queue.iter().any(|q| q.steer) {
+            return;
+        }
+        let running = self.transcript.entries.iter().any(|e| e.is_live() && matches!(&e.block, Block::Tool(t) if !t.id.starts_with("blush:")));
+        if !running {
+            self.dispatch_steers();
         }
     }
 
-    /// Discard prompts held after a stopped turn, and their transcript entries.
-    fn drop_queue(&mut self) {
-        self.queue_paused = false;
-        let mut idxs: Vec<usize> = self.queue.drain(..).map(|(_, i)| i).collect();
-        idxs.sort_unstable_by(|a, b| b.cmp(a));
-        let n = idxs.len();
-        for idx in idxs {
-            if idx >= self.transcript.entries.len() {
-                continue;
-            }
-            self.transcript.entries.remove(idx);
-            let shift = |v: &mut usize| {
-                if *v > idx {
-                    *v -= 1;
-                }
-            };
-            self.transcript.tool_index.values_mut().for_each(shift);
-            if let Some(p) = self.transcript.plan_entry.as_mut() {
-                shift(p);
-            }
-            self.selected = match self.selected {
-                Some(s) if s == idx => None,
-                Some(mut s) => {
-                    shift(&mut s);
-                    Some(s)
-                }
-                None => None,
-            };
+    /// Send the queued steers into the running turn, in order.
+    fn dispatch_steers(&mut self) {
+        let (Some(client), Some(sid)) = (self.client.clone(), self.session.id.clone()) else { return };
+        let (steers, rest): (VecDeque<Queued>, VecDeque<Queued>) = std::mem::take(&mut self.queue).into_iter().partition(|q| q.steer);
+        self.queue = rest;
+        let mut sends = Vec::new();
+        for mut q in steers {
+            self.transcript.push(Block::User { text: q.display.clone(), tag: Some("steer".into()) });
+            q.shown = true;
+            let blocks = self.prompt_blocks(&q.out);
+            sends.push((q, blocks));
         }
-        self.invalidate_all();
-        self.toast(format!("Dropped {n} queued prompt{}", if n == 1 { "" } else { "s" }));
+        self.follow = true;
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            for (q, blocks) in sends {
+                let params = json!({"sessionId": sid, "prompt": blocks, "_meta": {"steering": {"idleBehavior": "promptRequired"}}});
+                let r = client.request("_session/steering", params).await;
+                let _ = tx.send(AppMsg::Steered(q, r));
+            }
+        });
+    }
+
+    /// A steer replied. If the turn was already over, it goes out next as a
+    /// prompt of its own.
+    fn on_steered(&mut self, q: Queued, res: Result<Value, RpcError>) {
+        match &res {
+            Ok(v) if s(v, "outcome") != "promptRequired" => return,
+            Ok(_) => {}
+            Err(e) => {
+                if e.code == -32601 {
+                    self.steering = false;
+                }
+                self.toast(format!("Couldn't steer ({e}) · sending it as the next prompt"));
+            }
+        }
+        let at = self.queue.iter().take_while(|x| x.shown).count();
+        self.queue.insert(at, Queued { steer: false, ..q });
+        self.pump_queue();
     }
 
     /// (config id, value for this turn, value to restore afterwards)
@@ -1861,12 +1909,27 @@ impl App {
         v
     }
 
-    fn send_prompt(&mut self, out: Outgoing, _entry: usize) {
+    /// The content blocks for a prompt: shell output, text, images, files it names.
+    fn prompt_blocks(&self, out: &Outgoing) -> Vec<Value> {
+        let mut blocks: Vec<Value> = out.context.iter().map(|c| acp::text_block(c)).collect();
+        blocks.push(acp::text_block(&out.text));
+        blocks.extend(out.images.iter().filter_map(|a| match &a.item {
+            crate::attach::Attachment::Image(v) => Some(v.clone()),
+            crate::attach::Attachment::Text(_) => None,
+        }));
+        for p in mentioned_paths(&out.text, &self.cwd) {
+            if p.is_file() {
+                blocks.push(acp::resource_link(&p));
+            }
+        }
+        blocks
+    }
+
+    fn send_prompt(&mut self, out: Outgoing) {
         let (Some(client), Some(sid)) = (self.client.clone(), self.session.id.clone()) else { return };
         let overrides = self.turn_overrides(&out);
         self.turn_tag = out.tag();
         self.turn_prompt = out.text.clone();
-        let text = out.text.clone();
         self.narrator.stop();
         self.transcript.begin_turn();
         self.responding = true;
@@ -1877,17 +1940,7 @@ impl App {
         self.follow = true;
         self.scroll = 0;
         self.selected = None;
-        let mut blocks: Vec<Value> = out.context.iter().map(|c| acp::text_block(c)).collect();
-        blocks.push(acp::text_block(&text));
-        blocks.extend(out.images.iter().filter_map(|a| match &a.item {
-            crate::attach::Attachment::Image(v) => Some(v.clone()),
-            crate::attach::Attachment::Text(_) => None,
-        }));
-        for p in mentioned_paths(&text, &self.cwd) {
-            if p.is_file() {
-                blocks.push(acp::resource_link(&p));
-            }
-        }
+        let blocks = self.prompt_blocks(&out);
         let tx = self.tx.clone();
         let baseline = self.config.features.timeline.then(|| (self.timeline.clone(), self.cwd.clone()));
         tokio::spawn(async move {
@@ -3163,6 +3216,7 @@ impl App {
         match self.focus {
             Focus::Scrollback => self.on_scrollback_key(k, ctrl, shift).await,
             Focus::Prompt => self.on_prompt_key(k, ctrl, alt, shift).await,
+            Focus::Queue => self.on_queue_key(k, shift).await,
         }
     }
 
@@ -3432,8 +3486,13 @@ impl App {
         }
 
         match k.code {
-            KeyCode::Enter if ctrl && !shift && !alt && self.responding && !self.input.text.trim().is_empty() => {
-                self.send_now().await;
+            KeyCode::Enter if ctrl && !alt && self.responding && !self.input.text.trim().is_empty() => {
+                let text = self.input.take();
+                if shift {
+                    self.send_now(text).await;
+                } else {
+                    self.steer(text).await;
+                }
             }
             KeyCode::Enter => {
                 let newline = shift || alt || ctrl;
@@ -3498,7 +3557,7 @@ impl App {
             KeyCode::Home => self.input.home(),
             KeyCode::End => self.input.end(),
             KeyCode::Up if self.input.is_empty() && !self.input.in_history() && !self.queue.is_empty() => {
-                self.edit_last_queued();
+                self.focus_queue();
             }
             KeyCode::Up => {
                 if self.input.in_history() || !self.input.up(width) {

@@ -1,10 +1,10 @@
 // The prompt box, the status row above it, and the model / mode pickers.
 
-import { ArrowUp, ChevronDown, Square } from "lucide-react";
+import { ArrowUp, ChevronDown, Pencil, Square, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { elapsed, isTouch, shortMode, tokens, useNow } from "../lib/format";
 import { command } from "../lib/store";
-import type { Status } from "../lib/types";
+import type { Queued, Status } from "../lib/types";
 import { Button, cx, Menu, MenuChoice, MenuContent, MenuLabel, MenuSep, MenuTrigger } from "./ui";
 
 const HISTORY_KEY = "blush.history";
@@ -67,6 +67,53 @@ export function StatusRow({ st }: { st: Status }) {
       </Row>
     );
   return null;
+}
+
+/** Prompts waiting their turn, above the prompt box: cancel, edit, or
+ *  switch between steering (after Claude's next tool call) and queueing. */
+function QueueTray({ st, onEdit }: { st: Status; onEdit: (q: Queued) => void }) {
+  if (!st.queue.length) return null;
+  const next = st.queue.find((q) => !q.steer)?.id;
+  return (
+    <ul className="mb-2 flex flex-col gap-1" data-queue aria-label="Queued prompts">
+      {st.queue.map((q) => {
+        const kind = q.steer ? "steer" : st.queuePaused ? "on hold" : q.id === next ? "next" : "queued";
+        const color = q.steer ? "text-info" : kind === "on hold" ? "text-warn" : kind === "next" ? "text-accent" : "text-muted";
+        return (
+          <li key={q.id} className="flex items-center gap-2 rounded-md border border-line bg-raised py-0.5 pr-1 pl-3 text-[0.9em]" data-queued={kind}>
+            <span className={cx("w-14 shrink-0", color)}>{kind}</span>
+            <span className="min-w-0 flex-1 truncate text-fg2" title={q.text}>
+              {q.text.split("\n")[0]}
+            </span>
+            {st.steering && (
+              <Button
+                size="sm"
+                variant="ghost"
+                className="shrink-0 text-muted"
+                onClick={() => command({ t: "queue", action: "steer", id: q.id })}
+                title={q.steer ? "Send when the turn ends instead" : "Give it to Claude after its next tool call"}
+              >
+                {q.steer ? "queue" : "steer"}
+              </Button>
+            )}
+            <Button size="sm" variant="ghost" className="shrink-0 text-muted" onClick={() => onEdit(q)} aria-label="Edit queued prompt" title="Edit">
+              <Pencil size={12} />
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              className="shrink-0 text-muted hover:!text-bad"
+              onClick={() => command({ t: "queue", action: "remove", id: q.id })}
+              aria-label="Cancel queued prompt"
+              title="Cancel"
+            >
+              <X size={13} />
+            </Button>
+          </li>
+        );
+      })}
+    </ul>
+  );
 }
 
 function Row({ children }: { children: React.ReactNode }) {
@@ -199,13 +246,14 @@ export function Composer({ st, hostId }: { st: Status; hostId: string }) {
   }, [text, st.commands]);
   useEffect(() => setSel(0), [slash.length]);
 
-  const send = () => {
+  // mode: "steer" (after Claude's next tool call) or "now" (stop the turn and send).
+  const send = (mode?: "steer" | "now") => {
     const t = text.trim();
     if (!t) {
       if (st.queuePaused) command({ t: "queue", action: "resume" });
       return;
     }
-    if (!command({ t: "prompt", text: t })) return;
+    if (!command({ t: "prompt", text: t, mode })) return;
     const h = loadHistory().filter((x) => x !== t);
     h.push(t);
     localStorage.setItem(HISTORY_KEY, JSON.stringify(h.slice(-100)));
@@ -231,6 +279,11 @@ export function Composer({ st, hostId }: { st: Status; hostId: string }) {
         complete(slash[sel].name);
         return;
       }
+    }
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && st.responding) {
+      e.preventDefault();
+      send(e.shiftKey ? "now" : st.steering ? "steer" : undefined);
+      return;
     }
     if (e.key === "Enter" && !e.shiftKey && !e.altKey && !touch) {
       e.preventDefault();
@@ -258,9 +311,17 @@ export function Composer({ st, hostId }: { st: Status; hostId: string }) {
     }
   };
 
+  const editQueued = (q: Queued) => {
+    if (text.trim() && !confirm("Replace what you're typing with the queued prompt?")) return;
+    if (!command({ t: "queue", action: "remove", id: q.id })) return;
+    setText(q.text);
+    ref.current?.focus();
+  };
+
   const shell = text.startsWith("!");
   return (
     <div className="relative">
+      <QueueTray st={st} onEdit={editQueued} />
       {slash.length > 0 && (
         <ul className="menu absolute bottom-full left-0 mb-1 w-full max-w-md" role="listbox" data-completion>
           {slash.map((c, i) => (
@@ -294,7 +355,7 @@ export function Composer({ st, hostId }: { st: Status; hostId: string }) {
             }}
             onKeyDown={onKey}
             rows={1}
-            placeholder={st.responding ? "Queue a follow-up…" : touch ? "Message Claude…" : "Message Claude…  (/ for commands, ! for shell)"}
+            placeholder={st.responding ? (st.steering && !touch ? "Queue a follow-up · Ctrl+Enter steers…" : "Queue a follow-up…") : touch ? "Message Claude…" : "Message Claude…  (/ for commands, ! for shell)"}
             className="field-sizing-content max-h-[40dvh] min-h-[1.55em] flex-1 resize-none bg-transparent text-fg outline-none placeholder:text-dim"
             enterKeyHint={touch ? "enter" : "send"}
             aria-label="Prompt"
@@ -304,11 +365,6 @@ export function Composer({ st, hostId }: { st: Status; hostId: string }) {
           />
         </div>
         <div className="flex items-center gap-2 px-2 pt-1 pb-2 text-[0.88em]">
-          {st.queue.length > 0 && !st.queuePaused && (
-            <span className="shrink-0 px-1 text-muted" data-queue>
-              +{st.queue.length} queued
-            </span>
-          )}
           <span className="flex-1" />
           <span className="flex min-w-0 items-center gap-1">
             <ModelMenu st={st} />
@@ -316,7 +372,7 @@ export function Composer({ st, hostId }: { st: Status; hostId: string }) {
             <ModeMenu st={st} />
           </span>
           <button
-            onClick={send}
+            onClick={() => send()}
             disabled={!text.trim() && !st.queuePaused}
             aria-label={st.responding ? "Queue prompt" : "Send"}
             title={st.responding ? "Queue (sends when Claude finishes)" : "Send"}

@@ -448,15 +448,45 @@ async function main() {
     await sendPrompt(page, "slow again");
     await page.locator("[data-status=responding]").waitFor();
     await sendPrompt(page, "queued follow-up");
-    await page.locator("[data-entry=user]").filter({ hasText: "queued follow-up" }).getByText("queued").waitFor();
-    await page.locator("[data-queue]").waitFor();
+    // Queued prompts wait in the tray, not the transcript.
+    await page.locator("[data-queue]").getByText("queued follow-up").waitFor();
+    assert((await page.locator("[data-entry=user]").filter({ hasText: "queued follow-up" }).count()) === 0, "queued prompt is in the transcript");
     await shot(page, "desktop-10-queued");
     await page.getByRole("button", { name: "stop" }).click();
     // A stopped turn holds the queue: send it from the status row.
-    await page.getByText("on hold").waitFor();
+    await page.getByText("queued prompt on hold").waitFor();
     await page.getByRole("button", { name: "send", exact: true }).click();
     await page.getByText("Done").last().waitFor({ timeout: 20_000 });
     await waitIdle(page);
+  });
+
+  await step("cancel a queued prompt", async () => {
+    await sendPrompt(page, "slow to cancel");
+    await page.locator("[data-status=responding]").waitFor();
+    await sendPrompt(page, "never send this");
+    const row = page.locator("[data-queue] li").filter({ hasText: "never send this" });
+    await row.waitFor();
+    await row.getByRole("button", { name: "Cancel queued prompt" }).click();
+    await page.locator("[data-queue]").waitFor({ state: "detached" });
+    await page.getByRole("button", { name: "stop" }).click();
+    await waitIdle(page);
+    assert(!mockLog().includes("prompt: never send this"), "a cancelled prompt was sent");
+  });
+
+  await step("steer a running turn with Ctrl+Enter", async () => {
+    await sendPrompt(page, "steps please");
+    await page.locator("[data-status=responding]").waitFor();
+    const box = page.locator("textarea[aria-label=Prompt]");
+    await box.fill("use tabs instead");
+    await box.press("Control+Enter");
+    await page.locator("[data-queued=steer]").waitFor();
+    await shot(page, "desktop-10b-steer-queued");
+    // It goes in after the next tool call, inside the same turn.
+    await page.locator("[data-entry=user]").filter({ hasText: "use tabs instead" }).getByText("steer").waitFor({ timeout: 10_000 });
+    await page.waitForFunction(() => [...document.querySelectorAll(".md")].some((m) => m.textContent?.includes("Steered: use tabs instead")), null, { timeout: 10_000 });
+    await waitIdle(page);
+    assert(mockLog().includes("steer: use tabs instead"), "agent didn't get the steer");
+    assert(!mockLog().includes("prompt: use tabs instead"), "the steer went out as its own prompt");
   });
 
   await step("/web inside the terminal session reports the server", async () => {

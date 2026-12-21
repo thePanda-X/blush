@@ -38,10 +38,10 @@ pub fn render(entry: &Entry, ctx: &Ctx) -> Rendered {
     let w = ctx.width.max(10);
     match &entry.block {
         Block::Welcome => Rendered { lines: welcome(th, w), band: false, header_rows: 0 },
-        Block::User { text, queued, tag } => {
+        Block::User { text, tag } => {
             let mut lines = vec![Line::default()];
-            let arrow_style = if *queued { th.dim() } else { Style::default().fg(th.accent).add_modifier(Modifier::BOLD) };
-            let text_style = if *queued { th.muted() } else { Style::default().fg(th.text).add_modifier(Modifier::BOLD) };
+            let arrow_style = Style::default().fg(th.accent).add_modifier(Modifier::BOLD);
+            let text_style = Style::default().fg(th.text).add_modifier(Modifier::BOLD);
             let body = sanitize(text.trim_end());
             let mut wrapped = wrap_spans(
                 vec![Span::styled(body, text_style)],
@@ -52,9 +52,6 @@ pub fn render(entry: &Entry, ctx: &Ctx) -> Rendered {
             if let Some(l) = wrapped.last_mut() {
                 if let Some(tag) = tag {
                     l.spans.push(Span::styled(format!("  {tag}"), Style::default().fg(blend(th.accent, th.bg, 0.35))));
-                }
-                if *queued {
-                    l.spans.push(Span::styled("  queued", Style::default().fg(th.gray_dim).add_modifier(Modifier::ITALIC)));
                 }
             }
             lines.extend(wrapped);

@@ -214,13 +214,14 @@ password = ""        # what browsers sign in with; empty = generate one
 | Key | Action |
 |---|---|
 | `Enter` | Send. If Claude is still responding, the prompt is queued. |
-| `Ctrl+Enter` while Claude responds | Send now: stop the turn and send this prompt next (queued prompts follow; nothing is held) |
+| `Ctrl+Enter` while Claude responds | Steer: Claude gets this after its next tool call, without stopping the turn (see [Queue and steering](#queue-and-steering)) |
+| `Ctrl+Shift+Enter` while Claude responds | Send now: stop the turn and send this prompt next (queued prompts follow; nothing is held) |
 | `Shift+Enter` · `Alt+Enter` · `Ctrl+J` · `\` + `Enter` | New line |
 | `Shift+Tab` | Cycle permission mode: always-approve → ask → accept-edits → plan → auto |
 | `Ctrl+C` | First press stops the response, the next clears the prompt, and pressing twice on an empty prompt quits. If you stop a turn with prompts queued, they're held: `Enter` sends them, `Ctrl+C` drops them |
 | `Ctrl+D` on an empty prompt | Quit (press twice while Claude is working) |
 | `↑` / `↓` in the prompt | Move between lines, then through prompt history |
-| `↑` on an empty prompt with prompts queued | Pull the last queued prompt back into the editor. `Enter` queues it again, `Ctrl+C` drops it |
+| `↑` on an empty prompt with prompts queued | Open the queue panel: `↑`/`↓` select, `Enter` edits, `Del` cancels, `s` switches steer/queue, `Shift+↑`/`Shift+↓` reorder, `Esc` goes back |
 | `Esc` `Esc` | Clear the prompt. On an empty prompt, open the Time Machine to rewind files |
 | `Ctrl+S` | Stash the prompt (and its attachments). On an empty prompt, bring it back |
 | `!` at the start of the prompt | Shell mode: run the line in your shell (see [Shell mode](#shell-mode)) |
@@ -281,7 +282,7 @@ password = ""        # what browsers sign in with; empty = generate one
 | `/btw <question>` | Ask a side question without interrupting (see [`/btw`](#btw)) |
 | `/rename <title>` | Name the session. The name shows in the header, the terminal title, and `/resume` |
 | `/find [text]` | Find in the scrollback (`Ctrl+F`) |
-| `/queue` · `/tasks` | List queued prompts · list running tools, background commands, and queued work |
+| `/queue` · `/tasks` | List queued prompts · list running tools, background commands, and side questions |
 | `/stash` | Stash the prompt, or bring it back (`Ctrl+S`) |
 | `/bg` | Background tasks Claude started: live output, stop (`Alt+J`) |
 | `/todos` · `/tasks-pane` | Toggle the todo pane (`Alt+P`) · the tasks pane (`Ctrl+B`) |
@@ -440,8 +441,23 @@ opens a chooser.
 - The **todo pane** pins Claude's todo list above the prompt while it has open items. You see
   the item in progress and its neighbours, plus a done count. `Alt+P` hides it.
 - The **tasks pane** (`Ctrl+B`, off by default) lists what's in flight: running tool calls and
-  subagents, `!` commands, `/btw` questions, queued prompts, and the commands Claude runs in the
-  background, until they end.
+  subagents, `!` commands, `/btw` questions, and the commands Claude runs in the background,
+  until they end.
+
+### Queue and steering
+
+What you send while Claude is working waits in the **queue panel** above the prompt, not in the
+transcript. Each prompt joins the transcript when it goes out, so it sits right above its answer.
+
+- `Enter` queues a prompt for when the turn ends. The panel marks the one that goes `next`.
+- `Ctrl+Enter` **steers**: the prompt goes into the running turn as soon as Claude's current tool
+  calls finish, without stopping anything. It shows in the transcript tagged `steer`, right after
+  the tool call it followed. If the turn ends before another tool call, it goes out first as the
+  next prompt. This needs an adapter that supports steering (`claude-agent-acp` does); with
+  others, `Ctrl+Enter` queues.
+- `Ctrl+Shift+Enter` stops the turn and sends the prompt straight away.
+- `↑` on an empty prompt opens the panel, where you can edit, cancel, reorder, or switch a prompt
+  between steer and queue. In blush web, each queued prompt has the same buttons.
 
 ### Background tasks
 

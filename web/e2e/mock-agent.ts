@@ -9,6 +9,8 @@
 //           (choices with "<key>_custom" Other boxes and option previews)
 //   "ask"   asks a form question (select, multi-select, text, yes/no)
 //   "slow"  streams for ~8s, so it can be stopped
+//   "steps" runs three slow tool calls; messages steered in
+//           (`_session/steering`) are answered after the tool that follows
 //   other   a full turn: thinking, a read, an edit with a diff, a plan,
 //           and a markdown reply
 //
@@ -90,6 +92,9 @@ function configOptions(sid: string) {
 }
 
 const cancelled = new Set<string>();
+/** Sessions with a turn running, and what's been steered into them. */
+const running = new Set<string>();
+const steered = new Map<string, string[]>();
 const modeOf = new Map<string, string>();
 
 function sessionResult(sid: string) {
@@ -227,6 +232,18 @@ async function prompt(sid: string, text: string): Promise<Json> {
     log(`question -> ${JSON.stringify(r)}`);
     reply = `Answer: ${JSON.stringify(r)}`;
     await say(sid, reply, 40);
+  } else if (lower.includes("steps")) {
+    for (let i = 1; i <= 3; i++) {
+      if (cancelled.has(sid)) return { stopReason: "cancelled" };
+      const tc = `tool-step-${i}-${nextId++}`;
+      notify(sid, { sessionUpdate: "tool_call", toolCallId: tc, title: `Step ${i}`, kind: "execute", status: "in_progress", rawInput: { command: `step ${i}` } });
+      await sleep(1500);
+      notify(sid, { sessionUpdate: "tool_call_update", toolCallId: tc, status: "completed" });
+      await sleep(100);
+      for (const m of steered.get(sid)?.splice(0) ?? []) await say(sid, `Steered: ${m}. `, 40, 0);
+    }
+    reply = "steps done";
+    await say(sid, reply, 40, 0);
   } else if (lower.includes("slow")) {
     notify(sid, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Taking my time." } });
     for (let i = 0; i < 40; i++) {
@@ -329,6 +346,7 @@ async function handle(msg: Json) {
         protocolVersion: 1,
         agentCapabilities: { loadSession: true, sessionCapabilities: { list: {}, close: {} }, promptCapabilities: { image: true } },
         agentInfo: { name: "mock-agent", title: "Mock Agent", version: "1.0" },
+        _meta: { steering: { supported: true } },
       });
     case "session/new": {
       const sid = "mock-" + Math.random().toString(36).slice(2, 8);
@@ -371,7 +389,19 @@ async function handle(msg: Json) {
     case "session/prompt": {
       const text = (params.prompt ?? []).filter((b: Json) => b.type === "text").map((b: Json) => b.text).join("\n");
       log(`prompt: ${text}`);
-      return ok(await prompt(params.sessionId, text));
+      running.add(params.sessionId);
+      try {
+        return ok(await prompt(params.sessionId, text));
+      } finally {
+        running.delete(params.sessionId);
+      }
+    }
+    case "_session/steering": {
+      const text = (params.prompt ?? []).filter((b: Json) => b.type === "text").map((b: Json) => b.text).join("\n");
+      log(`steer: ${text}`);
+      if (!running.has(params.sessionId)) return ok({ outcome: "promptRequired", reason: "noRunningTurn" });
+      steered.set(params.sessionId, [...(steered.get(params.sessionId) ?? []), text]);
+      return ok({ outcome: "injected" });
     }
     case "session/close":
     case "session/delete":

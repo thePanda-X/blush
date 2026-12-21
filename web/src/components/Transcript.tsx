@@ -48,14 +48,13 @@ function UserBlock({ e }: { e: EntryOf<"user"> }) {
   return (
     <div
       data-entry="user"
-      className={cx("-mx-3 border-l-2 bg-raised px-3 py-3 sm:-mx-4 sm:px-4", e.queued ? "border-dim" : "border-accent")}
+      className="-mx-3 border-l-2 border-accent bg-raised px-3 py-3 sm:-mx-4 sm:px-4"
     >
       <div className="flex items-start gap-2">
-        <span className={cx("select-none", e.queued ? "text-dim" : "text-accent")}>❯</span>
-        <div className={cx("min-w-0 flex-1 break-words whitespace-pre-wrap", e.queued ? "text-muted" : "text-fg")}>
+        <span className="select-none text-accent">❯</span>
+        <div className="min-w-0 flex-1 break-words whitespace-pre-wrap text-fg">
           {e.text.trimEnd()}
           {e.tag && <span className="ml-2 text-muted">{e.tag}</span>}
-          {e.queued && <span className="ml-2 text-dim">queued</span>}
         </div>
         <span className="shrink-0 text-[0.85em] text-dim">{clock(e.at)}</span>
       </div>

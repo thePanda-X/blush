@@ -87,7 +87,7 @@ pub enum Level {
 pub enum Block {
     Welcome,
     /// `tag` notes a per-turn override, e.g. "haiku" or "max effort".
-    User { text: String, queued: bool, tag: Option<String> },
+    User { text: String, tag: Option<String> },
     Agent { text: String },
     Thought { text: String, started: Instant, ended: Option<Duration> },
     Tool(ToolCall),
@@ -109,8 +109,8 @@ pub enum Fold {
 static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 pub struct Entry {
-    /// Stable identity, kept when entries move (queued prompts) or others are
-    /// removed; the web view syncs by it.
+    /// Stable identity, kept when other entries are removed; the web view
+    /// syncs by it.
     pub uid: u64,
     pub block: Block,
     pub time: DateTime<Local>,
@@ -876,7 +876,7 @@ impl Transcript {
                         text.push_str(&t);
                         *rev += 1;
                     } else {
-                        self.push(Block::User { text: t, queued: false, tag: None });
+                        self.push(Block::User { text: t, tag: None });
                     }
                 }
             }
@@ -1115,7 +1115,7 @@ mod tests {
         let thought = |text: &str| json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":text}});
         let msg = |text: &str| json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}});
         let tool = |id: &str| json!({"sessionUpdate":"tool_call","toolCallId":id,"title":"Read a.txt","kind":"read"});
-        t.push(Block::User { text: "go".into(), queued: false, tag: None }); // 0
+        t.push(Block::User { text: "go".into(), tag: None }); // 0
         t.apply_update(&mut s, &thought("plan")); // 1
         t.apply_update(&mut s, &tool("a")); // 2
         t.apply_update(&mut s, &tool("b")); // 3

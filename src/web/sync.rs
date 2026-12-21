@@ -136,7 +136,7 @@ pub fn entry_json(e: &Entry) -> Value {
     let at = e.time.timestamp_millis();
     let mut v = match &e.block {
         Block::Welcome => json!({"k": "welcome"}),
-        Block::User { text, queued, tag } => json!({"k": "user", "text": cap(text), "queued": queued, "tag": tag}),
+        Block::User { text, tag } => json!({"k": "user", "text": cap(text), "tag": tag}),
         Block::Agent { text } => json!({"k": "agent", "text": cap(text)}),
         Block::Thought { text, started, ended } => json!({
             "k": "thought",
@@ -272,7 +272,7 @@ pub fn status_json(app: &App) -> Value {
             commands.push(json!({"name": c.name, "description": c.description, "hint": c.hint}));
         }
     }
-    let queue: Vec<String> = app.queue.iter().map(|(o, _)| o.raw.clone()).collect();
+    let queue: Vec<Value> = app.queue.iter().map(|q| json!({"id": q.id, "text": q.out.raw, "steer": q.steer})).collect();
     json!({
         "sessionId": s.id,
         "title": s.title,
@@ -297,6 +297,7 @@ pub fn status_json(app: &App) -> Value {
         "cost": s.cost,
         "queue": queue,
         "queuePaused": app.queue_paused,
+        "steering": app.steering,
         "permissions": permissions,
         "question": question,
         "commands": commands,
@@ -317,7 +318,7 @@ fn fingerprint(e: &Entry) -> u64 {
     (e.uid, e.time.timestamp_millis()).hash(&mut h);
     match &e.block {
         Block::Welcome => 0u8.hash(&mut h),
-        Block::User { text, queued, tag } => (1u8, text, queued, tag).hash(&mut h),
+        Block::User { text, tag } => (1u8, text, tag).hash(&mut h),
         Block::Agent { text } => (2u8, text).hash(&mut h),
         Block::Thought { text, started, ended } => (3u8, text, started, ended).hash(&mut h),
         Block::Tool(t) => {

@@ -95,8 +95,11 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     let fixed = header_h + gap + status_h + card_h + prompt_h + footer_h;
     // Pinned panes (todos, tasks) sit above the status row, but never take
     // the scrollback below a handful of rows.
+    // The queue sits nearest the prompt and is the last to be cut.
     let pane_lines = pane_lines(app, &th, area.width.saturating_sub(4) as usize);
-    let pane_h = (pane_lines.len() as u16).min(area.height.saturating_sub(fixed).saturating_sub(6)).min(10);
+    let queue_lines = queue_lines(app, &th, area.width.saturating_sub(4) as usize);
+    let (pane_n, queue_n) = (pane_lines.len() as u16, queue_lines.len() as u16);
+    let pane_h = (pane_n.min(10) + queue_n).min(area.height.saturating_sub(fixed).saturating_sub(6));
     let scroll_h = area.height.saturating_sub(fixed + pane_h);
 
     let header = Rect { x: area.x, y: area.y, width: area.width, height: header_h };
@@ -117,7 +120,9 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     draw_header(f, app, &th, header);
     draw_scrollback(f, app, &th, scroll, &mut layout);
     if pane_h > 0 {
-        let lines: Vec<Line> = pane_lines.into_iter().take(pane_h as usize).collect();
+        let queue_shown = queue_n.min(pane_h) as usize;
+        let mut lines: Vec<Line> = pane_lines.into_iter().take(pane_h as usize - queue_shown).collect();
+        lines.extend(queue_lines.into_iter().take(queue_shown));
         f.render_widget(Paragraph::new(lines), Rect { x: pane.x + 2, width: pane.width.saturating_sub(3), ..pane });
     }
     draw_status(f, app, &th, status, &mut layout);
@@ -343,6 +348,64 @@ fn pane_lines(app: &App, th: &Theme, w: usize) -> Vec<Line<'static>> {
         if rows.len() > 5 {
             out.push(Line::from(Span::styled(format!("  +{} more · /tasks lists them all", rows.len() - 5), th.dim())));
         }
+    }
+    out
+}
+
+/// The queue panel: prompts waiting for the turn to end, and steers waiting
+/// for Claude's next tool call. ↑ on an empty prompt focuses it.
+fn queue_lines(app: &App, th: &Theme, w: usize) -> Vec<Line<'static>> {
+    if app.queue.is_empty() {
+        return Vec::new();
+    }
+    let focused = app.focus == Focus::Queue;
+    let hint = if focused {
+        ""
+    } else if app.queue_paused {
+        "   on hold · Enter sends · Ctrl+C drops · ↑ edit"
+    } else {
+        "   ↑ to edit, reorder or cancel"
+    };
+    let mut out = vec![Line::from(vec![
+        Span::styled(format!("{DIAMOND} "), th.accent()),
+        Span::styled("Queue", Style::default().fg(th.text).add_modifier(Modifier::BOLD)),
+        Span::styled(format!("  {}", app.queue.len()), th.muted()),
+        Span::styled(hint, th.dim()),
+    ])];
+    const ROWS: usize = 5;
+    let sel = app.queue_sel.min(app.queue.len() - 1);
+    let start = if focused { sel.saturating_sub(ROWS - 1) } else { 0 };
+    let mut next_shown = false;
+    for (i, q) in app.queue.iter().enumerate() {
+        // The first prompt that waits for the turn is the one that goes next.
+        let next = !q.steer && !next_shown;
+        next_shown |= next;
+        if i < start || i >= start + ROWS {
+            continue;
+        }
+        let (kind, color) = if q.steer {
+            ("steer", th.info)
+        } else if app.queue_paused {
+            ("on hold", th.warning)
+        } else if next {
+            ("next", th.accent)
+        } else {
+            ("queued", th.gray)
+        };
+        let here = focused && i == sel;
+        let tag = q.out.tag().map(|t| format!("  {t}")).unwrap_or_default();
+        let room = w.saturating_sub(14 + crate::text::width(&tag));
+        let text_style = if here { Style::default().fg(th.text).add_modifier(Modifier::BOLD) } else { th.secondary() };
+        out.push(Line::from(vec![
+            Span::styled(if here { "▸ " } else { "  " }, th.accent()),
+            Span::styled(format!("{kind:<10}"), Style::default().fg(color)),
+            Span::styled(truncate(&sanitize(q.out.raw.lines().next().unwrap_or("")), room), text_style),
+            Span::styled(tag, th.dim()),
+        ]));
+    }
+    let hidden = app.queue.len().saturating_sub(start + ROWS);
+    if hidden > 0 {
+        out.push(Line::from(Span::styled(format!("  +{hidden} more"), th.dim())));
     }
     out
 }
@@ -1152,6 +1215,7 @@ fn draw_prompt(f: &mut Frame, app: &App, th: &Theme, r: Rect, inner_w: usize) {
         let ph = match &app.conn {
             Conn::Starting(_) => "Claude Code is starting — you can type now",
             Conn::Failed(_) | Conn::Exited => "Agent not running — /restart",
+            Conn::Ready if app.responding && app.steering => "Queue a follow-up · Ctrl+Enter steers…",
             Conn::Ready if app.responding => "Queue a follow-up…",
             Conn::Ready => "Ask Claude anything  ·  / commands  ·  @ files  ·  ! shell",
         };
@@ -1267,10 +1331,14 @@ fn draw_footer(f: &mut Frame, app: &App, th: &Theme, r: Rect, layout: &mut Layou
         vec![("↑↓", "select"), ("←→", "fold"), ("Enter", "view"), ("y", "copy"), ("/", "find"), ("m", "raw"), ("Tab", "prompt")]
     } else if app.input.text.starts_with('!') {
         vec![("Enter", "run in your shell"), ("Ctrl+C", "clear"), ("Ctrl+.", "shortcuts")]
+    } else if app.focus == Focus::Queue {
+        vec![("↑↓", "select"), ("Del", "cancel"), ("Enter", "edit"), ("s", "steer/queue"), ("Shift+↑↓", "move"), ("Esc", "prompt")]
     } else if app.queue_paused && app.input.is_empty() {
-        vec![("Enter", "send queued"), ("Ctrl+C", "drop queued"), ("Ctrl+.", "shortcuts")]
+        vec![("Enter", "send queued"), ("Ctrl+C", "drop queued"), ("↑", "edit queue"), ("Ctrl+.", "shortcuts")]
+    } else if app.responding && app.steering {
+        vec![("Ctrl+C", "stop"), ("Enter", "queue"), ("Ctrl+Enter", "steer"), ("Ctrl+Shift+Enter", "send now"), ("Ctrl+.", "shortcuts")]
     } else if app.responding {
-        vec![("Ctrl+C", "stop"), ("Enter", "queue"), ("Ctrl+Enter", "send now"), ("Shift+Tab", "mode"), ("Ctrl+.", "shortcuts")]
+        vec![("Ctrl+C", "stop"), ("Enter", "queue"), ("Ctrl+Shift+Enter", "send now"), ("Shift+Tab", "mode"), ("Ctrl+.", "shortcuts")]
     } else if app.shell.is_some() {
         vec![("Ctrl+C", "stop the shell command"), ("Ctrl+B", "tasks"), ("Ctrl+.", "shortcuts")]
     } else {
@@ -1962,7 +2030,7 @@ mod tests {
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let mut app = App::new(Config::default(), std::env::temp_dir(), tx, SessionKind::New);
         app.transcript.entries.clear();
-        app.transcript.push(Block::User { text: "first".into(), queued: false, tag: None });
+        app.transcript.push(Block::User { text: "first".into(), tag: None });
         app.transcript.push(Block::Agent { text: "One:
 
 ```sh
@@ -1976,7 +2044,7 @@ fn main() {}
 ```
 
 Done.".into() });
-        app.transcript.push(Block::User { text: "second".into(), queued: false, tag: None });
+        app.transcript.push(Block::User { text: "second".into(), tag: None });
         app.focus = Focus::Scrollback;
         app.selected = Some(2);
         screen(&mut app, 80, 30);
@@ -2047,7 +2115,7 @@ echo bottom-block
         let up = |v: serde_json::Value, app: &mut App, s: &mut crate::model::Session| {
             app.transcript.apply_update(s, &v);
         };
-        app.transcript.push(Block::User { text: "add div".into(), queued: false, tag: None });
+        app.transcript.push(Block::User { text: "add div".into(), tag: None });
         up(json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"think"}}), &mut app, &mut s);
         up(json!({"sessionUpdate":"tool_call","toolCallId":"1","title":"Read calc.py","kind":"read","status":"completed"}), &mut app, &mut s);
         up(json!({"sessionUpdate":"tool_call","toolCallId":"2","title":"Write calc.py","kind":"edit","status":"completed",
@@ -2075,7 +2143,7 @@ echo bottom-block
         let mut app = App::new(cfg, std::env::temp_dir(), tx, SessionKind::New);
         app.transcript.entries.clear();
         for i in 0..40 {
-            app.transcript.push(Block::User { text: format!("msg {i:02}"), queued: false, tag: None });
+            app.transcript.push(Block::User { text: format!("msg {i:02}"), tag: None });
         }
         let first_msg = |s: &str| s.lines().find_map(|l| l.find("msg ").map(|p| l[p..p + 6].to_string()));
         screen(&mut app, 60, 24);
@@ -2085,7 +2153,7 @@ echo bottom-block
         app.scroll_shown = 8.0;
         let before = first_msg(&screen(&mut app, 60, 24));
         for i in 40..50 {
-            app.transcript.push(Block::User { text: format!("msg {i:02}"), queued: false, tag: None });
+            app.transcript.push(Block::User { text: format!("msg {i:02}"), tag: None });
         }
         let after = screen(&mut app, 60, 24);
         assert_eq!(first_msg(&after), before, "{after}");
@@ -2104,7 +2172,7 @@ echo bottom-block
         let mut app = App::new(Config::default(), std::env::temp_dir(), tx, SessionKind::New);
         app.transcript.entries.clear();
         for i in 0..40 {
-            app.transcript.push(Block::User { text: format!("msg {i:02}"), queued: false, tag: None });
+            app.transcript.push(Block::User { text: format!("msg {i:02}"), tag: None });
         }
         let at_bottom = screen(&mut app, 60, 24);
         assert!(!at_bottom.contains("Jump to") && app.layout.jump_button.is_none(), "{at_bottom}");
@@ -2120,7 +2188,7 @@ echo bottom-block
 
         app.jump_to_latest();
         assert!(app.follow && app.scroll == 0);
-        app.transcript.push(Block::User { text: "msg 40".into(), queued: false, tag: None });
+        app.transcript.push(Block::User { text: "msg 40".into(), tag: None });
         app.scroll_shown = 0.0;
         let after = screen(&mut app, 60, 24);
         assert!(after.contains("msg 40") && app.layout.jump_button.is_none(), "{after}");
@@ -2165,7 +2233,7 @@ echo bottom-block
         app.responding = true;
         app.turn_started = Some(std::time::Instant::now());
         app.transcript.animate_stream = true;
-        app.transcript.push(Block::User { text: "hi".into(), queued: false, tag: None });
+        app.transcript.push(Block::User { text: "hi".into(), tag: None });
         let text = "The quick brown fox jumps over the lazy dog, again and again and again.";
         app.transcript.apply_update(&mut s, &json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}}));
         app.toast("Copied");
