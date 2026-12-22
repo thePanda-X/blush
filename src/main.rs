@@ -36,8 +36,10 @@ use crossterm::event::{
     EnableMouseCapture, EventStream,
     KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
-use crossterm::terminal::{self, EnterAlternateScreen, LeaveAlternateScreen, SetTitle};
-use crossterm::{cursor, execute};
+use crossterm::terminal::{
+    self, BeginSynchronizedUpdate, EndSynchronizedUpdate, EnterAlternateScreen, LeaveAlternateScreen, SetTitle,
+};
+use crossterm::{cursor, execute, queue};
 use futures::StreamExt;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
@@ -236,7 +238,22 @@ fn dunce_canon(p: &std::path::Path) -> PathBuf {
     }
 }
 
-type Term = Terminal<CrosstermBackend<io::Stdout>>;
+/// Draws into memory; `present` sends each finished frame to the terminal.
+type Term = Terminal<CrosstermBackend<Vec<u8>>>;
+
+/// Draw a frame and send it in one write, with the cursor hidden until it's
+/// back in place. ratatui on its own paints with the cursor showing and flushes
+/// partway, so a slow terminal shows it jumping around the screen.
+fn present(term: &mut Term, out: &mut impl Write, render: impl FnOnce(&mut ratatui::Frame)) -> io::Result<()> {
+    term.draw(render)?;
+    let mut frame = Vec::new();
+    // Terminals without synchronized updates ignore them; hiding covers those.
+    queue!(frame, BeginSynchronizedUpdate, cursor::Hide)?;
+    frame.append(term.backend_mut().writer_mut());
+    queue!(frame, EndSynchronizedUpdate)?;
+    out.write_all(&frame)?;
+    out.flush()
+}
 
 fn setup_terminal(mouse: bool) -> Result<(Term, bool)> {
     terminal::enable_raw_mode()?;
@@ -256,7 +273,7 @@ fn setup_terminal(mouse: bool) -> Result<(Term, bool)> {
             )
         );
     }
-    let term = Terminal::new(CrosstermBackend::new(out))?;
+    let term = Terminal::new(CrosstermBackend::new(Vec::new()))?;
     Ok((term, enhanced))
 }
 
@@ -331,7 +348,7 @@ async fn run_tui(
             }
             if app.dirty {
                 app.dirty = false;
-                term.draw(|f| ui::draw(f, &mut app))?;
+                present(&mut term, &mut io::stdout(), |f| ui::draw(f, &mut app))?;
                 let title = if app.responding {
                     format!("Responding - {}", app.terminal_title)
                 } else {
@@ -501,5 +518,43 @@ impl Timers {
             });
         }
         wake.max(now)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::{TerminalOptions, Viewport, layout::Rect};
+
+    #[derive(Default)]
+    struct Writes(Vec<String>);
+
+    impl Write for Writes {
+        fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+            self.0.push(String::from_utf8(b.to_vec()).unwrap());
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn frames_arrive_whole_with_the_cursor_hidden_while_painting() {
+        let viewport = Viewport::Fixed(Rect::new(0, 0, 80, 24));
+        let mut term = Terminal::with_options(CrosstermBackend::new(Vec::new()), TerminalOptions { viewport }).unwrap();
+        let mut out = Writes::default();
+        for text in ["first", "second"] {
+            present(&mut term, &mut out, |f| {
+                f.render_widget(text, Rect::new(60, 20, 10, 1));
+                f.set_cursor_position((4, 2));
+            })
+            .unwrap();
+        }
+        assert_eq!(out.0.len(), 2, "one write per frame: {:?}", out.0);
+        for frame in &out.0 {
+            assert!(frame.starts_with("\x1b[?2026h\x1b[?25l"), "{frame:?}");
+            assert!(frame.ends_with("\x1b[?25h\x1b[3;5H\x1b[?2026l"), "{frame:?}");
+        }
     }
 }
