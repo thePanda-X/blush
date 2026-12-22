@@ -517,6 +517,7 @@ accent = "#f2b8cf"       # optional override
 background = "#1b1b1f"   # optional override
 show_timestamps = true
 mouse = true
+block_cursor = false     # block text cursor instead of a thin bar (also in settings, F2)
 show_thinking = true
 expand_thinking = false
 animations = true

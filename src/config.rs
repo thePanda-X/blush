@@ -99,6 +99,8 @@ pub struct UiConfig {
     /// Capture the mouse (wheel scrolling, click to select / fold).
     /// Hold Shift while dragging to use your terminal's native selection.
     pub mouse: bool,
+    /// Block text cursor instead of a thin bar.
+    pub block_cursor: bool,
     /// Show thinking blocks in the scrollback.
     pub show_thinking: bool,
     /// Expand thinking blocks by default.
@@ -139,6 +141,13 @@ pub struct AgentConfig {
     pub env: BTreeMap<String, String>,
 }
 
+impl UiConfig {
+    /// The cursor blush draws itself, in text fields other than the prompt.
+    pub fn caret(&self) -> &'static str {
+        if self.block_cursor { "█" } else { "▏" }
+    }
+}
+
 impl Default for UiConfig {
     fn default() -> Self {
         UiConfig {
@@ -147,6 +156,7 @@ impl Default for UiConfig {
             background: None,
             show_timestamps: true,
             mouse: true,
+            block_cursor: false,
             show_thinking: true,
             expand_thinking: false,
             animations: true,

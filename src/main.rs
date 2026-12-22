@@ -258,7 +258,7 @@ fn present(term: &mut Term, out: &mut impl Write, render: impl FnOnce(&mut ratat
 fn setup_terminal(mouse: bool) -> Result<(Term, bool)> {
     terminal::enable_raw_mode()?;
     let mut out = io::stdout();
-    execute!(out, EnterAlternateScreen, EnableBracketedPaste, cursor::SetCursorStyle::SteadyBar)?;
+    execute!(out, EnterAlternateScreen, EnableBracketedPaste)?;
     // Focus reports tell notifications whether you're looking at blush.
     let _ = execute!(out, EnableFocusChange);
     if mouse {
@@ -335,6 +335,8 @@ async fn run_tui(
     let started = Instant::now();
     let mut timers = Timers::new(started);
     let mut last_title = String::new();
+    // The cursor shape the terminal was last given; None = not set yet.
+    let mut block_cursor = None;
 
     // Run the loop in a block so that an I/O error from drawing still falls
     // through to the agent shutdown and terminal restore below.
@@ -348,6 +350,12 @@ async fn run_tui(
             }
             if app.dirty {
                 app.dirty = false;
+                let block = app.config.ui.block_cursor;
+                if block_cursor != Some(block) {
+                    block_cursor = Some(block);
+                    let style = if block { cursor::SetCursorStyle::SteadyBlock } else { cursor::SetCursorStyle::SteadyBar };
+                    execute!(io::stdout(), style)?;
+                }
                 present(&mut term, &mut io::stdout(), |f| ui::draw(f, &mut app))?;
                 let title = if app.responding {
                     format!("Responding - {}", app.terminal_title)
@@ -453,6 +461,7 @@ async fn run_tui(
                 let (t, e) = setup_terminal(mouse)?;
                 term = t;
                 enhanced = e;
+                block_cursor = None;
                 term.clear()?;
                 app.dirty = true;
                 app.after_login().await;

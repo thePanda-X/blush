@@ -1105,6 +1105,7 @@ impl App {
         let f = &self.config.features;
         vec![
             SettingsItem { key: "theme", label: "Theme", value: self.config.ui.theme.clone(), hint: "Enter opens the theme picker" },
+            SettingsItem { key: "cursor", label: "Cursor", value: if ui.block_cursor { "block" } else { "thin" }.into(), hint: "shape of the text cursor" },
             SettingsItem {
                 key: "default_mode",
                 label: "Default mode",
@@ -1158,6 +1159,11 @@ impl App {
                 self.config.agent.default_mode = next.clone();
                 Config::persist(|c| c.agent.default_mode = next);
                 self.toast("Default mode applies to new sessions");
+            }
+            "cursor" => {
+                let on = !self.config.ui.block_cursor;
+                self.config.ui.block_cursor = on;
+                Config::persist(|c| c.ui.block_cursor = on);
             }
             "density" => {
                 let next = cycle(&["detailed", "balanced", "diff", "grouped"], self.density());
@@ -1726,6 +1732,25 @@ Stop it with `blush web down`.")));
         assert!(app.config.ui.todo_pane);
         app.on_event(key(KeyCode::Esc, KeyModifiers::NONE)).await;
         assert!(matches!(app.overlay, Overlay::None));
+    }
+
+    #[tokio::test]
+    async fn settings_switches_cursor_shape() {
+        let _guard = config_lock();
+        let (mut app, _rx) = app();
+        let i = app.settings_items().iter().position(|it| it.key == "cursor").unwrap();
+        for (shape, block, caret) in [("block", true, "/ █"), ("thin", false, "/ ▏")] {
+            app.overlay = Overlay::Settings { sel: i };
+            app.on_event(key(KeyCode::Enter, KeyModifiers::NONE)).await;
+            let scr = screen(&mut app, 120, 34);
+            assert!(scr.lines().any(|l| l.contains("Cursor") && l.contains(shape)), "{scr}");
+            assert_eq!(Config::load().ui.block_cursor, block, "saved to the (test) config file");
+            app.overlay = Overlay::None;
+            app.on_event(key(KeyCode::F(1), KeyModifiers::NONE)).await;
+            app.on_event(key(KeyCode::Char('/'), KeyModifiers::NONE)).await;
+            let scr = screen(&mut app, 120, 34);
+            assert!(scr.contains(caret), "{scr}");
+        }
     }
 
     #[tokio::test]

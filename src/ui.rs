@@ -925,7 +925,7 @@ fn draw_status(f: &mut Frame, app: &App, th: &Theme, r: Rect, layout: &mut Layou
         left = vec![
             Span::styled("Find ", Style::default().fg(th.accent).add_modifier(Modifier::BOLD)),
             Span::styled(s.query.clone(), th.bold()),
-            Span::styled("▏", th.accent()),
+            Span::styled(app.config.ui.caret(), th.accent()),
             Span::styled(format!("  {info}"), if s.matches.is_empty() && !s.query.is_empty() { Style::default().fg(th.warning) } else { th.muted() }),
         ];
     }
@@ -1051,7 +1051,7 @@ fn card_lines(app: &App, th: &Theme, w: usize) -> Vec<Line<'static>> {
             let indent = lead.iter().map(|s| crate::text::width(&s.content)).sum::<usize>();
             let mut body = vec![Span::styled(sanitize(&q.text), th.bold())];
             if sel {
-                body.push(Span::styled("▏", th.accent()));
+                body.push(Span::styled(app.config.ui.caret(), th.accent()));
             }
             for l in wrap_spans(body, w, lead, vec![Span::raw(" ".repeat(indent))]) {
                 out.push(if sel { crate::text::pad_line(l, w, Style::default()) } else { l });
@@ -1081,7 +1081,7 @@ fn card_lines(app: &App, th: &Theme, w: usize) -> Vec<Line<'static>> {
             };
             spans.push(Span::styled(hint, th.dim()));
             if sel {
-                spans.push(Span::styled("▏", th.accent()));
+                spans.push(Span::styled(app.config.ui.caret(), th.accent()));
             }
             let l = Line::from(spans);
             out.push(if sel { crate::text::pad_line(l, w, Style::default()) } else { l });
@@ -1122,7 +1122,7 @@ fn card_lines(app: &App, th: &Theme, w: usize) -> Vec<Line<'static>> {
             FieldKind::Text => {
                 out.push(Line::from(vec![
                     Span::styled(PROMPT_ARROW, th.accent()),
-                    Span::styled("▏", th.accent()),
+                    Span::styled(app.config.ui.caret(), th.accent()),
                     Span::styled(" type an answer, or Enter to skip", th.dim()),
                 ]));
             }
@@ -1644,7 +1644,7 @@ fn draw_shortcuts(f: &mut Frame, app: &App, th: &Theme, area: Rect, layout: &mut
         let found: usize = sections.iter().map(|s| s.rows.len()).sum();
         let mut l = vec![Span::styled("/ ", th.accent()), Span::styled(help.query.clone(), Style::default().fg(th.text).add_modifier(Modifier::BOLD))];
         if help.typing {
-            l.push(Span::styled("▏", th.accent()));
+            l.push(Span::styled(app.config.ui.caret(), th.accent()));
         }
         if !query.is_empty() {
             l.push(Span::styled(format!("   {found} {}", if found == 1 { "match" } else { "matches" }), th.muted()));
