@@ -2,6 +2,7 @@ mod acp;
 mod anim;
 mod app;
 mod attach;
+mod bao;
 mod blocks;
 mod config;
 mod files;
@@ -323,6 +324,7 @@ async fn run_tui(
     let mut app = App::new(config, cwd, tx.clone(), startup);
     app.continue_latest = continue_latest;
     app.pick_session = pick_session;
+    app.sync_bao();
     if let Some(p) = initial_prompt {
         app.pending_prompt = Some(p);
     }

@@ -1,0 +1,72 @@
+abi adb aes agentic ai ansi ansible api apis apk apns apt arg args argv arm armv ascii asm ast async auth authn authz
+autocomplete autofix autoload aws axios axum azure
+babel backend backends backfill backoff backport bar bash baz bazel benchmarking bg biome bitbucket blob blobs bool
+boolean booleans brackets brew bson btree btrfs bugfix buildkit bun bundler bytecode byteorder
+cargo cd cdn celery centos cfg changelog chmod chown chroma chunked ci circleci clang claude cli clippy clj clojure
+cloudflare cloudfront cls cmake cmd codebase codebases codec codegen codepoint codex commit commits committer compose
+concat conda config configmap configs const constexpr coreutils coroutine coroutines cors cpp cpu crate crates cron
+cronjob crontab crossterm crud csrf css csv ctor ctrl ctx cuda curl cwd cypress
+daemon dataclass datadog dataframe dataset datasets datatype dbt ddl deadlock deadlocks debian debounce debounced
+dedup dedupe deno dep deploy deps deref deserialize deserializer dest dev devcontainer devops devs devtools dict dicts
+diff diffs dir dirs distro distros django dns docker dockerfile dockerignore docs docstring docstrings dom dotenv
+dotfiles downcast drizzle dropdown dropdowns dto dtos dylib dynamo dynamodb
+ecs eks elasticsearch electron elif elixir elm emacs embeddings emscripten encodings endif endpoint endpoints enum
+enums env envs eof eol erlang errno esbuild eslint esm etag etcd ethers eval evals exe exec executables expo
+faker fallback fallbacks fastapi favicon fd ffi ffmpeg figma filepath filesystem firebase firestore fixup flamegraph
+flask flatbuffers flexbox flutter fmt fn fns foo footer foreach formatter fortran frontend frontends frontmatter fs
+fsync fzf
+gc gcc gcloud gcp getenv getter getters gh gif gist git gitattributes github gitignore gitlab glibc glob globs gmail
+go golang goroutine goroutines gpg gpt gpu gpus gradle grafana graphql grep grpc gui guid gunicorn gzip
+hadoop haiku hashmap hashset haskell hasura hbs hcl header helm heredoc heroku hetzner hmac hmr homebrew hono hotfix
+hotkey hotkeys href hstack htaccess html htmx http httpd https huggingface husky hydration
+iam ide idempotent ides idx ietf iframe iframes imap img impl impls infra init inline inlined inode inodes instanceof
+ios ip ipc iptables ipv ints iter iterable iterables iterator iterators
+java javac javascript jax jdbc jdk jenkins jest jinja jira jit jpa jpeg jpg jq jquery js json jsonb jsonc jsonl jsx
+junit jupyter jvm jwt jwts
+kafka keybind keybinding keybindings keybinds keycloak keymap keymaps keyring kotlin kubeconfig kubectl kubelet
+kubernetes kustomize kwargs
+lambda langchain laravel latex ldap len lerp lexer lf libc libs lifecycle lifetimes lint linter linters linting linux
+literals llama llm llms llvm localhost localstorage lockfile lockfiles lodash log logfile logger login logout
+logrotate logs loopback lru lsp lua luajit
+macos makefile malloc mariadb markdown matcher matplotlib maven mcp md mdx memcached memoize memoized mercurial
+metadata middleware middlewares mingw minified minify minikube mkdir mocha mock mocks modal modals mongo mongodb
+mongoose monorepo monorepos monospace msbuild msrv msvc musl mutex mutexes mv mvn mypy mysql
+namespace namespaces nan navbar neovim nestjs netcat netlify nextjs nginx ngrok nix nixos nodejs nodemon noop notion
+npm npx nuget nullability nullable nullptr num numpy nuxt nvidia nvim nvm
+oauth obj ocaml ocr offline oidc ok ollama oncall onclick onnx oom opcode openai openapi opengl openssl opentelemetry
+ops opus oracle orm orms osx otel otlp
+pandas param params parens parser parsers passthrough patchelf path pathlib payload payloads pdb pdf pem perf perl
+pgvector php pid pids pinia pip pipenv pkg planetscale playwright plist plugin plugins pmtiles png pnpm podman
+polyfill polyfills popover popup posix postcss postgres postgresql postgrest postman powershell ppr pprof pr preact
+prefetch preflight preload prepend prepended prettier printf println prisma prod prometheus proto protobuf protobufs
+protoc proxied prs pseudocode psql pty pubsub pulumi puppeteer pwa pwd py pycharm pydantic pylint pypi pyproject
+pytest python pytorch
+qa qemu qml qt query queryset quic qux
+rabbitmq rag rails ratatui raycast rds react readme readonly rebase rebased rebasing redis redux refactor refactored
+refactoring refactors refcell refcount refetch regex regexes regexp remix reparse repl repo repos req reqwest rerender
+rerenders rerun reruns resolver resolvers resp retryable reusability revalidate rfc rgb rgba rhel ripgrep rm rollback
+rollup roundtrip rpc rspec rsync rtl ruby ruff runbook runbooks runnable runtime runtimes rust rustc rustfmt rustls
+rustup rxjs
+saas safari sass scala schema schemas scikit scp scss sdk sdks seed seeds selenium semver sendgrid sentry serde
+serializer serverless setenv setstate setter setters sha shadcn shebang shell shellcheck shopify sidebar sigint
+sigkill sigterm singleton sklearn slack sls smtp snowflake snyk soa socat solana solidity solr sonnet splunk sprintf
+sql sqlalchemy sqlite sqlx src sse ssg ssh ssl sso ssr stacktrace stacktraces staged startup stash stderr stdin stdlib
+stdout storybook str strace strcmp stringify struct structs stub stubs stylelint stylesheet stylesheets subagent
+subagents subcommand subcommands subdir subdirs submodule submodules subprocess subquery substr substring substrings
+sudo supabase svelte sveltekit svg svgs swagger swc swiftui symfony symlink symlinks syntect sys syscall syscalls
+sysctl systemctl systemd
+tailwind tailwindcss tar tauri tcp tcpdump teardown templating tensorflow tensorrt terraform textarea tf throughput
+timescaledb timestamp timestamps tls tmp tmux todo todos tokenize tokenizer tokenizers tokio toml toolchain toolchains
+tooltip tooltips torch traceback tracebacks trait traits transpile transpiler trpc truthy ts tsc tsconfig tsx tty tui
+tuple tuples turbopack turborepo txt typedef typeof typescript
+ubuntu udp ui uid uint uml unary uncommitted undefined unescape unicode uninstall unix unmarshal unmount unmounts
+unparsed unregister unstaged unsubscribe untracked untyped unwrap upsert upstream uptime uri uris url urls usb
+useeffect usememo useref username usernames usestate usize utf util utils uuid uuids uv uvicorn uvx ux
+vagrant valgrind validator validators var vars vec venv vercel vi viewport vim virtualenv vite vitest vm vms vmware
+void vpc vps vram vscode vue vuex
+walkthrough wasi wasm webapp webassembly webgl webgpu webhook webhooks webkit webm webp webpack websocket websockets
+webview wezterm wget whitelist whitespace widget widgets wifi winget wireframe wireshark workflow workflows workspace
+workspaces wsl www
+xargs xcode xhr xhtml xml xss
+yaml yarn yield yml yolo
+zed zig zip zlib zod zookeeper zsh zshrc zustand

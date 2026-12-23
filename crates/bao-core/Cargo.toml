@@ -1,0 +1,12 @@
+[package]
+name = "bao-core"
+version = "0.2.0"
+edition = "2024"
+publish = false
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+
+[dependencies]
+spellbook = "0.4"
+matrixmultiply = "0.3"

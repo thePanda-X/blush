@@ -1300,7 +1300,32 @@ fn hint_line(th: &Theme, hints: &[(&str, &str)]) -> Line<'static> {
     Line::from(spans)
 }
 
+/// Bao's corrected text with its fixes highlighted, cut to `w` columns.
+fn bao_hint_line(th: &Theme, pieces: &[bao_core::Piece], w: usize) -> Line<'static> {
+    let mut line = hint_line(th, &[("Tab", "fix")]);
+    line.spans.push(Span::raw("  "));
+    let mut left = w.saturating_sub(line_width(&line));
+    let over = pieces.iter().map(|p| crate::text::width(&p.text)).sum::<usize>().saturating_sub(left);
+    for (i, p) in pieces.iter().enumerate() {
+        let mut text = p.text.clone();
+        if i == 0 && !p.is_fixed {
+            // Cut what leads up to the first fix before anything else, so the fix stays in view.
+            text = truncate_left(&text, crate::text::width(&text).saturating_sub(over).max(1));
+        }
+        let text = truncate(&text, left);
+        left -= crate::text::width(&text);
+        let style = if p.is_fixed { Style::default().fg(th.accent).add_modifier(Modifier::BOLD) } else { th.secondary() };
+        line.spans.push(Span::styled(text, style));
+    }
+    line
+}
+
 fn draw_footer(f: &mut Frame, app: &App, th: &Theme, r: Rect, layout: &mut LayoutInfo) {
+    if let Some(pieces) = app.bao_hint() {
+        let r = Rect { x: r.x + 1, width: r.width.saturating_sub(1), ..r };
+        f.render_widget(Paragraph::new(bao_hint_line(th, pieces, r.width as usize)), r);
+        return;
+    }
     let hints: Vec<(&str, &str)> = if app.search.is_some() {
         vec![("↑ / Enter", "older match"), ("↓", "newer match"), ("Esc", "close")]
     } else if !app.permissions.is_empty() {

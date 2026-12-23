@@ -34,11 +34,15 @@ pub struct FeaturesConfig {
     /// Ring the bell when Claude finishes or needs you, plus a desktop
     /// notification while the terminal is in the background.
     pub notify: bool,
+    /// Bao: fix typos in the prompt while typing (Settings, F2).
+    pub bao: bool,
+    /// Words Bao never corrects.
+    pub bao_ignore: Vec<String>,
 }
 
 impl Default for FeaturesConfig {
     fn default() -> Self {
-        FeaturesConfig { narrator: false, sub_meter: true, token_meter: true, timeline: true, notify: true }
+        FeaturesConfig { narrator: false, sub_meter: true, token_meter: true, timeline: true, notify: true, bao: false, bao_ignore: vec![] }
     }
 }
 

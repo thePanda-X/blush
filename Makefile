@@ -67,6 +67,7 @@ adapter: build
 
 test:
 	cargo test
+	cargo test -p bao-core
 
 web:
 	cd web; bun install; bun run build
@@ -115,6 +116,7 @@ adapter: build
 
 test:
 	cargo test
+	cargo test -p bao-core
 
 web:
 	cd web && bun install && bun run build

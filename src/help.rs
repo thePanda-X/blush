@@ -104,6 +104,7 @@ pub fn sections() -> Vec<Section> {
             ("End", "End of the line"),
             ("Ctrl+W · Ctrl+Backspace", "Delete the previous word"),
             ("Ctrl+U · Ctrl+K", "Delete to the start / end of the line"),
+            ("Tab · Ctrl+Space", "Apply Bao's hint (Backspace takes a fix back)"),
         ]),
         section("Global", &[
             ("Ctrl+C", "Stop · clear the prompt · quit (press twice)"),

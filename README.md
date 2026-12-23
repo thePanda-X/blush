@@ -229,6 +229,7 @@ password = ""        # what browsers sign in with; empty = generate one
 | `!` at the start of the prompt | Shell mode: run the line in your shell (see [Shell mode](#shell-mode)) |
 | `Alt+V` | Attach the clipboard's image (see [Attachments](#attachments)) |
 | `Tab` on an empty prompt | Move focus to the scrollback |
+| `Tab` · `Ctrl+Space` while the footer shows a hint | Apply [Bao](#bao)'s correction |
 | `↑` `↓` · `←` `→` · `Enter` · `y` | In the scrollback: select an entry, fold or unfold it, open it in the viewer, copy it. On a response, `↑` `↓` also step through its code blocks one at a time (`y` copies the selected block, `Esc` goes back to the whole response) |
 | `o` / `r` | In the scrollback: open the selected tool's file, or reveal it in Explorer / Finder |
 | `Y` · `m` | In the scrollback: copy a tool's command or path · show a response's markdown source |
@@ -376,6 +377,19 @@ After each turn, blush reads the opening of Claude's final message aloud with yo
 System.Speech on Windows, `say` on macOS, and `spd-say` or `espeak-ng` on Linux. The toggle shows
 `⏹ narrating` while it speaks, and clicking it stops the speech. `/narrator` and `Alt+N` stop it and turn
 the narrator off. Sending a new prompt also stops it.
+
+### Bao
+
+Bao fixes your typing in the prompt, in English and Spanish. It's off until you turn it on in settings (`F2`).
+
+- **Typos** are fixed when you finish a word. Press `Backspace` right after to get your own word back.
+- **Grammar and punctuation** wait until you pause. The footer then shows the corrected sentence, and
+  `Tab` or `Ctrl+Space` applies it. `Backspace` right after takes it back. Keep typing to ignore it.
+
+Everything runs on this computer: no text is sent anywhere to be corrected. Bao leaves `/` commands, `!` shell
+lines and code in backticks alone. It never changes pasted text or prompts from your history on its own, and
+`Enter` always sends what you see. It knows common developer words such as `kubectl` and `tokio`. Add your
+own with `features.bao_ignore`. While it's on, Bao uses about 140 MB of memory.
 
 ### Quick Peek
 
@@ -547,6 +561,8 @@ sub_meter = true      # 5-hour / weekly subscription meter
 token_meter = true    # per-turn and session token counts
 timeline = true       # Time Machine snapshots after each turn
 notify = true         # chime when Claude finishes or needs you
+bao = false           # fix typos in the prompt as you type (also in settings, F2)
+bao_ignore = []       # words Bao never corrects, e.g. ["blush"]; read when Bao starts
 
 [web]
 port = 4777           # blush web: where the server listens
@@ -608,6 +624,7 @@ default mode instead.
 | [`src/timeline.rs`](src/timeline.rs) | The Time Machine: snapshots in a private git index, and restores that only touch the paths that changed. |
 | [`src/usage.rs`](src/usage.rs) | Parses `/usage` into the subscription meter, and reads per-turn token usage from prompt responses. |
 | [`src/narrator.rs`](src/narrator.rs), [`src/peek.rs`](src/peek.rs) | Text-to-speech summaries, and opening or revealing files. |
+| [`src/bao.rs`](src/bao.rs), [`crates/bao-core/`](crates/bao-core) | Typing correction in the prompt: the link to the prompt and the review after a pause, and the engine with its dictionaries and neural network. |
 | [`src/app/extras.rs`](src/app/extras.rs) | The command palette, find, stash, send-now, queue editing, shell mode, `/btw`, `/rename`, density, the panes, settings, and notifications. |
 | [`src/attach.rs`](src/attach.rs), [`src/shell.rs`](src/shell.rs), [`src/notify.rs`](src/notify.rs) | Image and long-paste attachments, running `!` commands, and the notification chime. |
 | [`src/web/`](src/web) | blush web: the hub server (`hub.rs`), the link each session keeps to it and the headless runner (`host.rs`), and transcript diffs (`sync.rs`) |
@@ -627,7 +644,7 @@ default mode instead.
 
 ```sh
 cargo run -- "hello"     # debug build
-cargo test               # unit tests
+cargo test               # unit tests (cargo test -p bao-core for Bao's engine)
 make                     # release build and install
 make web                 # rebuild the web app (needs bun), then cargo build to embed it
 cd web && node e2e/run.ts   # end-to-end web tests against a scripted mock agent (Windows)

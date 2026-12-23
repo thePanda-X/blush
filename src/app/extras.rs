@@ -1120,6 +1120,7 @@ impl App {
             SettingsItem { key: "tasks_pane", label: "Tasks pane", value: onoff(ui.tasks_pane), hint: "Ctrl+B · running and queued work · Alt+J background output" },
             SettingsItem { key: "notify", label: "Notifications", value: onoff(f.notify), hint: "chime when Claude needs you or finishes" },
             SettingsItem { key: "narrator", label: "Narrator", value: onoff(f.narrator), hint: "read each turn's summary aloud" },
+            SettingsItem { key: "bao", label: "Bao", value: onoff(f.bao), hint: "fix typos as you type · Tab for grammar" },
             SettingsItem { key: "sub_meter", label: "Subscription meter", value: onoff(f.sub_meter), hint: "5-hour and weekly limits" },
             SettingsItem { key: "token_meter", label: "Token meter", value: onoff(f.token_meter), hint: "per-turn and session tokens" },
             SettingsItem { key: "timeline", label: "Time Machine", value: onoff(f.timeline), hint: "snapshot files after each turn" },
@@ -1193,6 +1194,12 @@ impl App {
                 Config::persist(|c| c.features.notify = on);
             }
             "narrator" => self.toggle_narrator(false),
+            "bao" => {
+                let on = !self.config.features.bao;
+                self.config.features.bao = on;
+                Config::persist(|c| c.features.bao = on);
+                self.sync_bao();
+            }
             "sub_meter" => {
                 let on = !self.config.features.sub_meter;
                 self.config.features.sub_meter = on;
@@ -1750,6 +1757,139 @@ Stop it with `blush web down`.")));
             app.on_event(key(KeyCode::Char('/'), KeyModifiers::NONE)).await;
             let scr = screen(&mut app, 120, 34);
             assert!(scr.contains(caret), "{scr}");
+        }
+    }
+
+    #[tokio::test]
+    async fn settings_switches_bao() {
+        let _guard = config_lock();
+        let (mut app, _rx) = app();
+        let i = app.settings_items().iter().position(|it| it.key == "bao").unwrap();
+        for on in [true, false] {
+            app.overlay = Overlay::Settings { sel: i };
+            app.on_event(key(KeyCode::Enter, KeyModifiers::NONE)).await;
+            assert_eq!(app.bao.is_some(), on);
+            assert_eq!(Config::load().features.bao, on, "saved to the (test) config file");
+        }
+    }
+
+    /// An app with Bao on and its language data loaded.
+    fn bao_app() -> (App, tokio::sync::mpsc::UnboundedReceiver<AppMsg>) {
+        let (mut app, rx) = app();
+        app.config.features.bao = true;
+        app.sync_bao();
+        app.bao.as_ref().unwrap().wait_until_loaded();
+        (app, rx)
+    }
+
+    /// Wait for Bao to read the prompt, then return the footer.
+    async fn bao_footer(app: &mut App, rx: &mut tokio::sync::mpsc::UnboundedReceiver<AppMsg>, w: u16) -> String {
+        while app.bao_hint().is_none() {
+            let msg = tokio::time::timeout(Duration::from_secs(60), rx.recv()).await.expect("a hint").unwrap();
+            app.on_msg(msg).await;
+        }
+        screen(app, w, 24).lines().last().unwrap().to_string()
+    }
+
+    #[tokio::test]
+    async fn bao_fixes_typos_and_backspace_takes_a_fix_back() {
+        let (mut app, _rx) = bao_app();
+        typ(&mut app, "teh ").await;
+        assert_eq!(app.input.text, "the ");
+        app.on_event(key(KeyCode::Backspace, KeyModifiers::NONE)).await;
+        assert_eq!(app.input.text, "teh ");
+        app.input.clear();
+        typ(&mut app, "the wrod").await;
+        app.on_event(key(KeyCode::Enter, KeyModifiers::SHIFT)).await;
+        assert_eq!(app.input.text, "the word\n");
+        app.on_event(key(KeyCode::Backspace, KeyModifiers::NONE)).await;
+        assert_eq!(app.input.text, "the wrod\n");
+        typ(&mut app, "becuase").await;
+        app.on_event(key(KeyCode::Enter, KeyModifiers::NONE)).await;
+        assert_eq!(app.queue[0].display, "the wrod\nbecuase", "sent as it was on screen");
+        typ(&mut app, "becuase ").await;
+        assert_eq!(app.input.text, "because ", "the next prompt starts afresh");
+    }
+
+    #[tokio::test]
+    async fn bao_off_changes_nothing() {
+        let (mut app, _rx) = app();
+        typ(&mut app, "teh wrod ").await;
+        assert_eq!(app.input.text, "teh wrod ");
+    }
+
+    #[tokio::test]
+    async fn bao_leaves_commands_code_and_pastes_alone() {
+        let (mut app, _rx) = bao_app();
+        for text in ["/btw teh wrod ", "!echo teh wrod ", "run `teh wrod ", "use kubectl and tokio, then npm "] {
+            typ(&mut app, text).await;
+            assert_eq!(app.input.text, text);
+            app.input.clear();
+        }
+        typ(&mut app, "run `teh wrod ` teh ").await;
+        assert_eq!(app.input.text, "run `teh wrod ` the ");
+        app.input.clear();
+        app.on_event(Event::Paste("i recieve teh ".into())).await;
+        typ(&mut app, "note and thier ").await;
+        assert_eq!(app.input.text, "i recieve teh note and their ");
+        // In front of a word, what's typed may be the start of it.
+        app.input.set("ory");
+        app.input.home();
+        typ(&mut app, "teh ").await;
+        assert_eq!(app.input.text, "teh ory");
+    }
+
+    #[tokio::test]
+    async fn bao_hint_shows_in_the_footer_and_tab_applies_it() {
+        let (mut app, mut rx) = bao_app();
+        let typed = "where did you went last night ";
+        typ(&mut app, typed).await;
+        assert!(screen(&mut app, 100, 24).contains("narrator off"));
+        let footer = bao_footer(&mut app, &mut rx, 100).await;
+        assert!(footer.contains("Tab:fix") && footer.contains("Where did you go last night?"), "{footer}");
+        assert!(app.layout.narrator_button.is_none(), "nothing to click behind the hint");
+        for w in 20..60 {
+            let footer = screen(&mut app, w, 24).lines().last().unwrap().to_string();
+            assert!(footer.contains("Tab:fix") && footer.contains("Wh"), "{footer}");
+        }
+        app.on_event(key(KeyCode::Tab, KeyModifiers::NONE)).await;
+        assert_eq!(app.input.text, "Where did you go last night? ");
+        assert!(screen(&mut app, 100, 24).contains("narrator off"));
+        app.on_event(key(KeyCode::Backspace, KeyModifiers::NONE)).await;
+        assert_eq!(app.input.text, typed);
+        app.input.clear();
+        typ(&mut app, "This function does not work when the list are empty ").await;
+        let footer = bao_footer(&mut app, &mut rx, 40).await;
+        assert!(footer.contains("Tab:fix") && footer.contains("list is"), "the fix stays in view: {footer}");
+    }
+
+    #[tokio::test]
+    async fn bao_hint_goes_when_the_prompt_changes() {
+        let (mut app, mut rx) = bao_app();
+        typ(&mut app, "where did you went last night ").await;
+        bao_footer(&mut app, &mut rx, 100).await;
+        app.on_event(key(KeyCode::Left, KeyModifiers::NONE)).await;
+        assert!(!screen(&mut app, 100, 24).contains("Tab:fix"));
+        app.on_event(key(KeyCode::Right, KeyModifiers::NONE)).await;
+        assert!(screen(&mut app, 100, 24).contains("Tab:fix"));
+        typ(&mut app, "x").await;
+        assert!(!screen(&mut app, 100, 24).contains("Tab:fix"));
+        app.on_event(key(KeyCode::Tab, KeyModifiers::NONE)).await;
+        assert_eq!(app.input.text, "where did you went last night x");
+    }
+
+    #[tokio::test]
+    async fn bao_hints_keep_attachments_and_code() {
+        let (mut app, mut rx) = bao_app();
+        app.on_event(Event::Paste("row\n".repeat(30))).await;
+        let label = app.input.text.clone();
+        assert!(label.starts_with("[Pasted text #1"), "{label}");
+        for before in [label.as_str(), "`where did you went` "] {
+            app.input.set(before);
+            typ(&mut app, "where did you went last night ").await;
+            bao_footer(&mut app, &mut rx, 100).await;
+            app.on_event(key(KeyCode::Char(' '), KeyModifiers::CONTROL)).await;
+            assert_eq!(app.input.text, format!("{before}where did you go last night? "));
         }
     }
 

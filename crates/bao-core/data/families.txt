@@ -1,0 +1,123 @@
+# Words that grammar may exchange for one another, without accents or apostrophes. One family per line.
+# Never put a word next to its opposite, or two words that say different things.
+am is are was were be been being
+isnt arent wasnt werent aint
+has have had having
+havent hasnt hadnt
+do does did done doing
+dont doesnt didnt
+go goes went gone going
+wont dont
+a an the
+i me my mine
+he him his
+she her hers
+they them their theirs theyre there
+we us our ours
+it its
+your youre yours you
+who whom whose whos which that
+this these that those
+in on at into to
+of from by for
+of have
+could would should
+no know
+then than
+to too two
+much many
+less fewer
+good well
+good better best
+bad badly worse worst
+more most
+buy buys buyed bought buying
+bring brings brang bringed brought
+think thinks thinked thought
+teach teaches teached taught
+catch catches catched caught
+fight fights fighted fought
+see sees saw seen seed
+take takes took taken taked
+give gives gave given gived
+get gets got gotten getting
+come comes came coming
+eat eats ate eaten eated
+write writes wrote written writed writen
+speak speaks spoke spoken speaked
+break breaks broke broken breaked
+choose chooses chose chosen choosed
+drive drives drove driven drived
+know knows knew known knowed
+grow grows grew grown growed
+throw throws threw thrown throwed
+fly flies flew flown flyed
+draw draws drew drawn drawed
+begin begins began begun beginned
+drink drinks drank drunk drinked
+swim swims swam swum swimmed
+sing sings sang sung singed
+run runs ran running runned
+sit sits sat sitting sitted
+find finds found finded
+stand stands stood standed
+understand understands understood understanded
+hold holds held holded
+tell tells told telled
+sell sells sold selled
+say says said sayed
+pay pays paid payed
+make makes made maked making
+leave leaves left leaved leaving
+lose loses lost losed loose losing
+feel feels felt feeled
+keep keeps kept keeped
+sleep sleeps slept sleeped
+meet meets met meeted
+send sends sent sended
+spend spends spent spended
+win wins won winned winning
+child children childs
+man men mans
+woman women womans
+foot feet foots
+tooth teeth tooths
+person people persons
+el la los las lo al del
+un una unos unas uno
+por para
+de a en con
+y e
+o u
+este esta estos estas esto
+ese esa esos esas eso
+aquel aquella aquellos aquellas aquello
+mi mis
+tu tus
+su sus
+le les lo la los las
+que cual cuales quien quienes
+cuyo cuya cuyos cuyas
+muy mucho mucha muchos muchas
+bueno buena buenos buenas buen bien
+malo mala malos malas mal
+es son era eran ser sea sean fue fueron soy eres somos esta estan estoy estamos estas estaba estaban
+a ha ah
+ha he has han hay hemos habia habian hubo haya hayan habra habria hubiera hubiese ahi
+voy vas va vamos van iba iban ir fui fue fueron ido
+tengo tienes tiene tenemos teneis tienen tenia tenian tuve tuvo tuvieron tendria tendrian tuviera tuviese tuvieran tenga tengan tendra
+hago haces hace hacemos hacen hacia hice hizo hicieron hecho hacido haria hiciera haga hagan hara
+puedo puedes puede podemos podeis pueden podia pude pudo pudieron podria podrian pudiera pueda puedan podra
+quiero quieres quiere queremos quereis quieren queria quise quiso quisieron querria quisiera quiera quieran
+digo dices dice decimos dicen decia dije dijo dijeron dicho decido diria dijera diga digan dira
+vengo vienes viene venimos vienen venia vine vino vinieron vendria viniera venga vengan vendra
+pongo pones pone ponemos ponen ponia puse puso pusieron puesto ponido pondria pusiera ponga pongan pondra
+salgo sales sale salimos salen salia sali salio salieron saldria saliera salga salgan saldra
+se sabe sabes sabemos saben sabia supe supo supieron sabria supiera sepa sepan sabra sabo
+veo ves ve vemos ven veia vi vio vieron visto veria viera vea vean vera
+doy das da damos dan daba di dio dieron dado daria diera de den dara
+fuera fuese seria serian era
+oigo oyes oye oimos oyen oia oi oyo
+duermo duermes duerme dormimos duermen dormia durmio
+pido pides pide pedimos piden pedia pidio
+sigo sigues sigue seguimos siguen seguia siguio

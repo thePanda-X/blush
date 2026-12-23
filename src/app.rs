@@ -22,6 +22,7 @@ use crate::acp::{self, AcpClient, Incoming, RpcError};
 use crate::attach::{Attached, Attachments};
 use crate::config::{Config, home_dir};
 use crate::files::{FileIndex, fuzzy_filter, mentioned_paths};
+use crate::bao::{Bao, Hint};
 use crate::input::Input;
 use crate::launcher;
 use crate::model::{Block, Fold, Level, Session, Transcript, s};
@@ -72,6 +73,8 @@ pub enum AppMsg {
     WebInfo(Result<String, String>),
     /// A request to stop a background task replied: (its label, result).
     BgStopped(String, Result<(), String>),
+    /// Bao found something to correct in the prompt.
+    BaoHint(Hint),
 }
 
 /// A prompt on its way to the agent, with its per-turn overrides.
@@ -409,6 +412,8 @@ pub struct App {
     pub transcript: Transcript,
 
     pub input: Input,
+    /// Corrects typing in the prompt; None while it's off.
+    pub bao: Option<Bao>,
     pub focus: Focus,
     pub completion: Option<Completion>,
     pub overlay: Overlay,
@@ -608,6 +613,7 @@ impl App {
             session: Session::default(),
             transcript,
             input,
+            bao: None,
             focus: Focus::Prompt,
             completion: None,
             overlay: Overlay::None,
@@ -1120,6 +1126,11 @@ impl App {
             }
             AppMsg::BtwDone(id, r) => self.on_btw_done(id, r),
             AppMsg::BgStopped(label, r) => self.on_bg_stopped(label, r),
+            AppMsg::BaoHint(hint) => {
+                if let Some(bao) = &mut self.bao {
+                    bao.offer(hint);
+                }
+            }
             AppMsg::TitleSet(r) => {
                 if let Err(e) = r {
                     self.toast(format!("Renamed here only (the agent didn't save it: {})", e.message));
@@ -3394,7 +3405,7 @@ impl App {
                 // Typing jumps back to the prompt.
                 self.focus = Focus::Prompt;
                 self.selected = None;
-                self.input.insert_char(c);
+                self.type_char(c);
                 self.refresh_completion();
             }
             _ => {}
@@ -3439,6 +3450,50 @@ impl App {
             if !text.is_empty() {
                 self.overlay = Overlay::Viewer { title, text, scroll: 0 };
             }
+        }
+    }
+
+    fn type_char(&mut self, c: char) {
+        match &mut self.bao {
+            Some(bao) => bao.type_char(&mut self.input, c),
+            None => self.input.insert_char(c),
+        }
+    }
+
+    fn type_backspace(&mut self) {
+        match &mut self.bao {
+            Some(bao) => bao.backspace(&mut self.input),
+            None => self.input.backspace(),
+        }
+    }
+
+    /// Start or stop Bao to match the config.
+    pub fn sync_bao(&mut self) {
+        let f = &self.config.features;
+        self.bao = f.bao.then(|| {
+            let tx = self.tx.clone();
+            Bao::start(&f.bao_ignore, move |hint| {
+                let _ = tx.send(AppMsg::BaoHint(hint));
+            })
+        });
+    }
+
+    /// Bao's hint, while the prompt has the keyboard and Tab accepts it.
+    pub fn bao_hint(&self) -> Option<&[bao_core::Piece]> {
+        let typing = self.focus == Focus::Prompt
+            && self.completion.is_none()
+            && self.search.is_none()
+            && self.permissions.is_empty()
+            && self.question.is_none()
+            && matches!(self.overlay, Overlay::None);
+        self.bao.as_ref().filter(|_| typing)?.hint(&self.input)
+    }
+
+    fn accept_bao_hint(&mut self) {
+        if self.bao_hint().is_some()
+            && let Some(bao) = &mut self.bao
+        {
+            bao.accept(&mut self.input);
         }
     }
 
@@ -3497,24 +3552,27 @@ impl App {
             KeyCode::Enter => {
                 let newline = shift || alt || ctrl;
                 if newline {
-                    self.input.insert_char('\n');
+                    self.type_char('\n');
                 } else if self.input.text[..self.input.cursor].ends_with('\\') {
-                    self.input.backspace();
-                    self.input.insert_char('\n');
+                    self.type_backspace();
+                    self.type_char('\n');
                 } else {
                     let text = self.input.take();
                     self.completion = None;
                     self.submit(text).await;
                 }
             }
-            KeyCode::Char('j') if ctrl => self.input.insert_char('\n'),
+            KeyCode::Char('j') if ctrl => self.type_char('\n'),
             KeyCode::Tab => {
                 if self.input.is_empty() {
                     self.focus = Focus::Scrollback;
                     let vis = self.visible_entries();
                     self.selected = vis.last().copied();
+                } else {
+                    self.accept_bao_hint();
                 }
             }
+            KeyCode::Char(' ') if ctrl && !alt => self.accept_bao_hint(),
             KeyCode::Esc => {
                 if self.responding {
                     // Esc never cancels; hint.
@@ -3540,9 +3598,9 @@ impl App {
                 }
             }
             KeyCode::Backspace if ctrl || alt => self.input.delete_word_left(),
-            KeyCode::Backspace => self.input.backspace(),
+            KeyCode::Backspace => self.type_backspace(),
             KeyCode::Delete => self.input.delete(),
-            KeyCode::Char('h') if ctrl => self.input.backspace(),
+            KeyCode::Char('h') if ctrl => self.type_backspace(),
             KeyCode::Char('w') if ctrl => self.input.delete_word_left(),
             KeyCode::Char('u') if ctrl => self.input.kill_to_start(),
             KeyCode::Char('k') if ctrl => self.input.kill_to_end(),
@@ -3574,7 +3632,7 @@ impl App {
                 }
             }
             KeyCode::Char(c) if !ctrl || alt => {
-                self.input.insert_char(c);
+                self.type_char(c);
             }
             _ => {}
         }
