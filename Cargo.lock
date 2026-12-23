@@ -257,6 +257,7 @@ dependencies = [
  "pulldown-cmark",
  "qrcode",
  "ratatui",
+ "ring",
  "serde",
  "serde_json",
  "similar",

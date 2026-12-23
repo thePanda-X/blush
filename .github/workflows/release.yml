@@ -1,0 +1,98 @@
+# Publishes a GitHub release when a push to main carries a version that hasn't
+# been released yet (the `chore: release vX.Y.Z` commit). blush's self-updater
+# downloads these binaries. Asset names must match `asset_name()` in
+# src/update.rs: blush-<os>-<arch>[.exe].
+name: release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      needed: ${{ steps.v.outputs.needed }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
+          tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')
+          if grep -qxF "v$version" <<<"$tags"; then needed=false; else needed=true; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "needed=$needed" >> "$GITHUB_OUTPUT"
+          echo "v$version, release needed: $needed"
+
+  build:
+    needs: version
+    if: needs.version.outputs.needed == 'true'
+    strategy:
+      matrix:
+        include:
+          - { runner: windows-2025, asset: blush-windows-x86_64.exe }
+          - { runner: macos-15, asset: blush-macos-aarch64 }
+          - { runner: macos-15-intel, asset: blush-macos-x86_64 }
+          # The oldest Ubuntu available, so the binary runs on older glibc too.
+          - { runner: ubuntu-22.04, asset: blush-linux-x86_64 }
+          - { runner: ubuntu-22.04-arm, asset: blush-linux-aarch64 }
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup update stable --no-self-update && rustup default stable
+      - name: Build
+        env:
+          BLUSH_BUILD_BRANCH: main
+          # Link the C runtime in, so Windows PCs without it can run blush.
+          RUSTFLAGS: ${{ runner.os == 'Windows' && '-C target-feature=+crt-static' || '' }}
+        run: cargo build --release --locked
+      - name: Check the binary and name it
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          ASSET: ${{ matrix.asset }}
+        run: |
+          bin=target/release/blush
+          if [ "$RUNNER_OS" = Windows ]; then bin=$bin.exe; fi
+          got=$("$bin" --version | tr -d '\r')
+          want="blush $VERSION (${GITHUB_SHA:0:7})"
+          echo "$got"
+          # A "-dirty" build would never update itself again.
+          [ "$got" = "$want" ] || { echo "::error::expected '$want'"; exit 1; }
+          mkdir dist && cp "$bin" "dist/$ASSET"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      # gh keeps the release a draft until every file is uploaded.
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ needs.version.outputs.version }}
+        run: |
+          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TAG" --generate-notes

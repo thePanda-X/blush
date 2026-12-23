@@ -90,23 +90,25 @@ blush
 
 ### Updates
 
-blush keeps itself up to date. Each time you open it, it asks GitHub whether `main` has moved past
-the commit your binary was built from. If it has, blush fetches the new source into `~/.blush/src`,
-rebuilds it with cargo, swaps the binary in place, and relaunches with the same arguments. A
-full-screen progress animation runs while it works. The first update compiles from scratch, so
-expect a minute or two. Later updates are incremental.
+blush keeps itself up to date. Each time you open it, it asks GitHub whether there's a newer
+release. If there is, blush downloads the new binary, checks it, swaps it in place, and relaunches
+with the same arguments. A full-screen progress animation runs while it works.
 
-- Press `Esc` during the fetch or compile to skip that update and open your current version.
+Prebuilt binaries cover Windows (x86_64), macOS, and Linux (x86_64 and arm64, glibc 2.35 or newer).
+On other platforms, and on the `experimental` channel, blush fetches the source into `~/.blush/src`
+and compiles it with cargo instead, which takes a few minutes.
+
+- Press `Esc` during the download or compile to skip that update and open your current version.
 - If anything fails, blush launches the version you already have. The details go to
   `~/.blush/logs/update.log`.
 - Dev builds are never replaced automatically. That covers debug builds, builds from a dirty
   tree, and commits GitHub doesn't know about.
 - Run `blush --update` to update right away, or `blush --no-update` (or `BLUSH_NO_UPDATE=1`) to skip
   the check for one run. To turn it off for good, set `update.auto = false`.
-- Pick an update channel under **Update channel** in Settings (F2). `main` is the stable channel.
-  `experimental` gets bigger features first, and they may break things. Switching takes effect on
-  the next launch (or right away with `blush --update`), and that includes going back from
-  `experimental` to `main`.
+- Pick an update channel under **Update channel** in Settings (F2). `main` is the stable channel
+  and follows releases. `experimental` follows every commit. It gets bigger features first, and
+  they may break things. Switching takes effect on the next launch (or right away with
+  `blush --update`), and that includes going back from `experimental` to `main`.
 
 ## Usage
 
@@ -121,7 +123,7 @@ blush --cwd ../other-project       # run the agent in another directory
 blush --mode plan --model sonnet --theme night
 blush --no-mouse                   # keep your terminal's native selection
 blush --update-adapter             # reinstall the latest Claude Code ACP adapter
-blush --update                     # update blush itself to the latest commit and exit
+blush --update                     # update blush itself to the latest version and exit
 blush --no-update                  # skip the launch-time update check once
 blush web up                       # start the web companion (see below)
 ```
@@ -572,7 +574,7 @@ branch = "main"              # update channel: "main" (stable) or "experimental"
 | `~/.blush/titles.json` | Session names set with `/rename` |
 | `~/.blush/logs/agent.log` | The adapter's stderr, which is the first place to look when something goes wrong |
 | `~/.blush/adapter/` | The npm install of the ACP adapter that blush manages |
-| `~/.blush/src/` | The source checkout that self-updates build from |
+| `~/.blush/src/` | The source checkout for updates that compile (the `experimental` channel) |
 | `~/.blush/logs/update.log` | Output from failed self-updates |
 | `~/.blush/web/` | blush web: the running server's port and pid (and the old access token, adopted as the password) |
 | `~/.blush/logs/web.log` | blush web server and web-opened session logs |
@@ -610,7 +612,7 @@ default mode instead.
 | [`src/attach.rs`](src/attach.rs), [`src/shell.rs`](src/shell.rs), [`src/notify.rs`](src/notify.rs) | Image and long-paste attachments, running `!` commands, and the notification chime. |
 | [`src/web/`](src/web) | blush web: the hub server (`hub.rs`), the link each session keeps to it and the headless runner (`host.rs`), and transcript diffs (`sync.rs`) |
 | [`web/`](web) | The web app: Bun, React, Tailwind, and Radix UI. `make web` builds it into `web/dist`, which is embedded in the binary |
-| [`src/update.rs`](src/update.rs), [`build.rs`](build.rs) | The self-updater: compares the build's git commit with GitHub, rebuilds from source, swaps the binary, and plays the update animation. |
+| [`src/update.rs`](src/update.rs), [`build.rs`](build.rs) | The self-updater: compares the build with the latest GitHub release, downloads or compiles the new binary, swaps it in, and plays the update animation. |
 
 ## Troubleshooting
 

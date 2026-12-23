@@ -98,7 +98,7 @@ struct Cli {
     #[arg(long)]
     update_adapter: bool,
 
-    /// Update blush to the latest commit on GitHub and exit.
+    /// Update blush to the latest version on GitHub and exit.
     #[arg(long)]
     update: bool,
 

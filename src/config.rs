@@ -71,12 +71,12 @@ impl Default for WebConfig {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UpdateConfig {
-    /// On launch, check GitHub for a newer blush and rebuild / swap in place.
+    /// On launch, check GitHub for a newer blush and swap it in place.
     /// (`--no-update` or BLUSH_NO_UPDATE=1 skips it for one run.)
     pub auto: bool,
     /// GitHub repository to update from, as "owner/name".
     pub repo: String,
-    /// Branch to track.
+    /// Update channel: "main" follows releases, any other branch its latest commit.
     pub branch: String,
 }
 

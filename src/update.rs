@@ -1,16 +1,18 @@
 //! Self-updater.
 //!
-//! On launch blush asks GitHub whether the tracked branch has moved past the
+//! On launch blush asks GitHub whether its update channel has moved past the
 //! commit this binary was built from (stamped in by `build.rs`). If it has,
-//! the source is fetched into `~/.blush/src`, rebuilt with cargo, swapped in
-//! over the running executable and relaunched with the same arguments, all
-//! behind a full-screen animation. Any failure falls back to launching the
-//! current version.
+//! the new binary is downloaded, swapped in over the running executable and
+//! relaunched with the same arguments, all behind a full-screen animation.
+//! Any failure falls back to launching the current version.
 //!
-//! The tracked branch is the update channel (`main`, or `experimental` for
-//! features still being tried out). Binaries also remember the branch they
-//! were built from, so changing channels installs the other branch's tip even
-//! when it's older than this build.
+//! The `main` channel follows published releases, whose binaries come from
+//! `.github/workflows/release.yml`. Other branches (`experimental`), and
+//! releases with no binary for this platform, are built from source in
+//! `~/.blush/src` with cargo instead.
+//!
+//! Binaries also remember the branch they were built from, so changing
+//! channels installs the other channel's newest build even when it's older.
 
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
@@ -36,6 +38,14 @@ const BUILD_BRANCH: &str = env!("BLUSH_GIT_BRANCH");
 const SKIP_ENV: &str = "BLUSH_NO_UPDATE";
 /// Set on the relaunched process so it doesn't check again.
 const RELAUNCHED_ENV: &str = "BLUSH_JUST_UPDATED";
+/// The channel that follows published releases.
+const RELEASE_BRANCH: &str = "main";
+/// Fixed at compile time so nothing at runtime can redirect updates; only
+/// end-to-end tests build with another server.
+const API: &str = match option_env!("BLUSH_UPDATE_API") {
+    Some(url) => url,
+    None => "https://api.github.com",
+};
 
 fn build_dirty() -> bool {
     env!("BLUSH_GIT_DIRTY") == "1"
@@ -66,7 +76,7 @@ pub fn on_launch(cfg: &UpdateConfig) -> Option<i32> {
         return None;
     }
     let Ok(Status::Behind(rel)) = status(cfg) else { return None };
-    if tools_missing().is_some() {
+    if rel.source.tool_missing().is_some() {
         return None;
     }
     match animate(cfg, &rel) {
@@ -88,7 +98,7 @@ pub fn run_now(cfg: &UpdateConfig) -> i32 {
             return 0;
         }
         Ok(Status::Behind(r)) => r,
-        Ok(_) => match latest(cfg) {
+        Ok(_) => match source(cfg).and_then(|s| latest(cfg, s)) {
             Ok(r) => r,
             Err(e) => {
                 eprintln!("blush: couldn't check GitHub for updates: {e:#}");
@@ -96,7 +106,7 @@ pub fn run_now(cfg: &UpdateConfig) -> i32 {
             }
         },
     };
-    if let Some(tool) = tools_missing() {
+    if let Some(tool) = rel.source.tool_missing() {
         eprintln!("blush: updating needs `{tool}` on your PATH");
         return 1;
     }
@@ -106,11 +116,11 @@ pub fn run_now(cfg: &UpdateConfig) -> i32 {
             _ => 1,
         };
     }
-    println!("updating blush → {} …", short(&rel.sha));
+    println!("updating blush → {} …", rel.label());
     let sh = Shared::new(&rel);
-    match work(cfg, &sh) {
+    match work(cfg, &rel, &sh) {
         Ok(_) => {
-            println!("blush updated to {}", short(&sh.state().target));
+            println!("blush updated to {}", sh.state().target);
             0
         }
         Err(e) => {
@@ -120,11 +130,53 @@ pub fn run_now(cfg: &UpdateConfig) -> i32 {
     }
 }
 
-fn tools_missing() -> Option<&'static str> {
-    ["git", "cargo"].into_iter().find(|t| which::which(t).is_err())
+// ───────────────────────────────────────────────────────────── github
+
+/// A prebuilt binary attached to a GitHub release.
+#[derive(Clone, Debug, PartialEq)]
+struct Asset {
+    tag: String,
+    url: String,
+    size: u64,
+    /// Lowercase hex.
+    sha256: String,
 }
 
-// ───────────────────────────────────────────────────────────── github
+/// Where the new binary comes from.
+#[derive(Clone, Debug, PartialEq)]
+enum Source {
+    Download(Asset),
+    /// Compile this branch or tag.
+    Build { git_ref: String },
+}
+
+impl Source {
+    fn git_ref(&self) -> &str {
+        match self {
+            Source::Download(a) => &a.tag,
+            Source::Build { git_ref } => git_ref,
+        }
+    }
+    fn tool_missing(&self) -> Option<&'static str> {
+        match self {
+            Source::Download(_) => None,
+            Source::Build { .. } => ["git", "cargo"].into_iter().find(|t| which::which(t).is_err()),
+        }
+    }
+    fn stage_labels(&self) -> [&'static str; STAGES] {
+        match self {
+            Source::Download(_) => ["check github", "download", "verify", "install", "relaunch"],
+            Source::Build { .. } => ["check github", "fetch source", "compile", "install", "relaunch"],
+        }
+    }
+    /// This build, named the way [`Release::label`] names the new one.
+    fn current_label(&self) -> &'static str {
+        match self {
+            Source::Download(_) => concat!("v", env!("CARGO_PKG_VERSION")),
+            Source::Build { .. } => short(BUILD_SHA),
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 struct Release {
@@ -133,6 +185,16 @@ struct Release {
     ahead_by: u64,
     /// Subject line of the newest commit.
     message: String,
+    source: Source,
+}
+
+impl Release {
+    fn label(&self) -> &str {
+        match &self.source {
+            Source::Download(a) => &a.tag,
+            Source::Build { .. } => short(&self.sha),
+        }
+    }
 }
 
 enum Status {
@@ -143,12 +205,18 @@ enum Status {
     Unknown,
 }
 
+const USER_AGENT: &str = concat!("blush-updater/", env!("CARGO_PKG_VERSION"));
+
+fn not_found(e: &anyhow::Error) -> bool {
+    matches!(e.downcast_ref::<ureq::Error>(), Some(ureq::Error::StatusCode(404 | 422)))
+}
+
 fn api(path: &str) -> Result<serde_json::Value> {
     let agent: ureq::Agent =
         ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(3))).build().into();
     let mut resp = agent
-        .get(&format!("https://api.github.com/repos/{path}"))
-        .header("User-Agent", concat!("blush-updater/", env!("CARGO_PKG_VERSION")))
+        .get(&format!("{API}/repos/{path}"))
+        .header("User-Agent", USER_AGENT)
         .header("Accept", "application/vnd.github+json")
         .call()?;
     Ok(serde_json::from_reader(resp.body_mut().as_reader())?)
@@ -163,41 +231,80 @@ fn switching(built: &str, tracked: &str) -> bool {
     !built.is_empty() && built != tracked.trim()
 }
 
-/// Where this build stands against the tracked branch.
+/// What the tracked channel currently offers.
+fn source(cfg: &UpdateConfig) -> Result<Source> {
+    let branch = cfg.branch.trim();
+    if branch == RELEASE_BRANCH {
+        match api(&format!("{}/releases/latest", cfg.repo)) {
+            Ok(v) => return release_source(&v, &asset_name()),
+            // Nothing published (a fork, say): follow the branch itself.
+            Err(e) if not_found(&e) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(Source::Build { git_ref: branch.to_string() })
+}
+
+/// The name release.yml gives this platform's binary.
+fn asset_name() -> String {
+    use std::env::consts::{ARCH, EXE_SUFFIX, OS};
+    format!("blush-{OS}-{ARCH}{EXE_SUFFIX}")
+}
+
+/// Pick the binary called `name` from a release, or its source without one.
+fn release_source(v: &serde_json::Value, name: &str) -> Result<Source> {
+    let tag = v["tag_name"].as_str().filter(|t| !t.is_empty()).ok_or_else(|| anyhow!("release without a tag"))?;
+    let asset = v["assets"].as_array().into_iter().flatten().find(|a| a["name"] == name).and_then(|a| {
+        Some(Asset {
+            tag: tag.to_string(),
+            url: a["browser_download_url"].as_str()?.to_string(),
+            size: a["size"].as_u64()?,
+            sha256: a["digest"].as_str()?.strip_prefix("sha256:")?.to_ascii_lowercase(),
+        })
+    });
+    Ok(asset.map_or_else(|| Source::Build { git_ref: tag.to_string() }, Source::Download))
+}
+
+/// Where this build stands against the tracked channel.
 fn status(cfg: &UpdateConfig) -> Result<Status> {
     if BUILD_SHA.is_empty() {
         return Ok(Status::Unknown);
     }
+    let source = source(cfg)?;
     if !switching(BUILD_BRANCH, &cfg.branch) {
-        return check(cfg, BUILD_SHA);
+        // The usual launch: already on the release, so skip the second request.
+        if source.git_ref() == concat!("v", env!("CARGO_PKG_VERSION")) {
+            return Ok(Status::UpToDate);
+        }
+        return check(cfg, BUILD_SHA, source);
     }
-    // Changed channel: install the other branch's tip, newer or not. A build
+    // Changed channel: install what the other one offers, newer or not. A build
     // with commits GitHub doesn't have stays put, like any other dev build.
-    let own = UpdateConfig { branch: BUILD_BRANCH.to_string(), ..cfg.clone() };
-    if matches!(check(&own, BUILD_SHA)?, Status::Diverged | Status::Unknown) {
+    let own = Source::Build { git_ref: BUILD_BRANCH.to_string() };
+    if matches!(check(cfg, BUILD_SHA, own)?, Status::Diverged | Status::Unknown) {
         return Ok(Status::Diverged);
     }
-    let rel = latest(cfg)?;
+    let rel = latest(cfg, source)?;
     Ok(if rel.sha == BUILD_SHA { Status::UpToDate } else { Status::Behind(rel) })
 }
 
-fn check(cfg: &UpdateConfig, base: &str) -> Result<Status> {
-    let v = match api(&format!("{}/compare/{base}...{}", cfg.repo, cfg.branch)) {
+fn check(cfg: &UpdateConfig, base: &str, source: Source) -> Result<Status> {
+    let v = match api(&format!("{}/compare/{base}...{}", cfg.repo, source.git_ref())) {
         Ok(v) => v,
-        Err(e) => {
-            return match e.downcast_ref::<ureq::Error>() {
-                Some(ureq::Error::StatusCode(404 | 422)) => Ok(Status::Unknown),
-                _ => Err(e),
-            };
-        }
+        Err(e) if not_found(&e) => return Ok(Status::Unknown),
+        Err(e) => return Err(e),
     };
     Ok(match v["status"].as_str() {
         Some("ahead") => {
-            let newest = v["commits"].as_array().and_then(|c| c.last()).ok_or_else(|| anyhow!("empty compare"))?;
+            let commits = v["commits"].as_array().map(Vec::as_slice).unwrap_or_default();
+            let newest = commits.last().ok_or_else(|| anyhow!("empty compare"))?;
+            // "chore: release v1.2.3" says nothing about what's new.
+            let news = commits.iter().rev().find(|c| !subject(c).starts_with("chore: release")).unwrap_or(newest);
             Status::Behind(Release {
                 sha: newest["sha"].as_str().unwrap_or_default().to_string(),
                 ahead_by: v["ahead_by"].as_u64().unwrap_or(0),
-                message: subject(newest),
+                message: subject(news),
+                source,
             })
         }
         Some("diverged") => Status::Diverged,
@@ -205,17 +312,19 @@ fn check(cfg: &UpdateConfig, base: &str) -> Result<Status> {
     })
 }
 
-fn latest(cfg: &UpdateConfig) -> Result<Release> {
-    let v = api(&format!("{}/commits/{}", cfg.repo, cfg.branch))
-        .with_context(|| format!("branch `{}` of {}", cfg.branch, cfg.repo))?;
-    Ok(Release { sha: v["sha"].as_str().unwrap_or_default().to_string(), ahead_by: 0, message: subject(&v) })
+fn latest(cfg: &UpdateConfig, source: Source) -> Result<Release> {
+    let git_ref = source.git_ref();
+    let v = api(&format!("{}/commits/{git_ref}", cfg.repo)).with_context(|| format!("`{git_ref}` of {}", cfg.repo))?;
+    Ok(Release { sha: v["sha"].as_str().unwrap_or_default().to_string(), ahead_by: 0, message: subject(&v), source })
 }
 
 // ───────────────────────────────────────────────────────────── the work
 
 const STAGES: usize = 5;
 const CHECK: usize = 0;
+/// Download the binary, or fetch the source.
 const FETCH: usize = 1;
+/// Verify the download, or compile the source.
 const BUILD: usize = 2;
 const INSTALL: usize = 3;
 const RELAUNCH: usize = 4;
@@ -224,9 +333,12 @@ struct State {
     stage: usize,
     started: Instant,
     took: [Option<Duration>; STAGES],
+    /// Bytes downloaded so far.
+    received: u64,
     /// cargo's "N/M" unit counter.
     built: Option<(u32, u32)>,
     krate: String,
+    /// What we're updating to, for display.
     target: String,
 }
 
@@ -243,9 +355,10 @@ impl Shared {
                 stage: CHECK,
                 started: Instant::now(),
                 took: [None; STAGES],
+                received: 0,
                 built: None,
                 krate: String::new(),
-                target: rel.sha.clone(),
+                target: rel.label().to_string(),
             }),
             cancel: AtomicBool::new(false),
             child: Mutex::new(None),
@@ -287,15 +400,87 @@ fn src_dir() -> PathBuf {
     config::home_dir().join("src")
 }
 
-/// Fetch → build → install. Returns the path of the installed binary.
-fn work(cfg: &UpdateConfig, sh: &Shared) -> Result<PathBuf> {
+/// Get the new binary and install it. Returns the path of the installed binary.
+fn work(cfg: &UpdateConfig, rel: &Release, sh: &Shared) -> Result<PathBuf> {
+    let exe = std::env::current_exe().context("locating the running blush")?;
+    match &rel.source {
+        Source::Download(asset) => {
+            let file = config::home_dir().join(format!("update-{}{}", std::process::id(), std::env::consts::EXE_SUFFIX));
+            let done = download(asset, &file, sh).and_then(|()| {
+                sh.advance(INSTALL);
+                install(&file, &exe)
+            });
+            let _ = std::fs::remove_file(&file);
+            done.inspect_err(|e| {
+                if !e.is::<Cancelled>() {
+                    log_failure(&format!("installing {}", asset.url), &[format!("{e:#}")]);
+                }
+            })?;
+        }
+        Source::Build { git_ref } => {
+            let built = build(cfg, git_ref, sh)?;
+            sh.advance(INSTALL);
+            install(&built, &exe)?;
+        }
+    }
+    sh.advance(RELAUNCH);
+    Ok(exe)
+}
+
+/// Download `asset` to `file` and check that it's intact and runs here.
+fn download(asset: &Asset, file: &Path, sh: &Shared) -> Result<()> {
+    sh.advance(FETCH);
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_connect(Some(Duration::from_secs(10)))
+        .timeout_per_read(Some(Duration::from_secs(10)))
+        .build()
+        .into();
+    let mut resp = agent.get(&asset.url).header("User-Agent", USER_AGENT).call().context("downloading the update")?;
+    let mut body = resp.body_mut().as_reader();
+    std::fs::create_dir_all(config::home_dir())?;
+    let mut out = std::fs::File::create(file).with_context(|| format!("can't write {}", file.display()))?;
+    let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        sh.bail_if_cancelled()?;
+        let n = body.read(&mut buf).context("downloading the update")?;
+        if n == 0 {
+            break;
+        }
+        out.write_all(&buf[..n]).with_context(|| format!("can't write {}", file.display()))?;
+        hash.update(&buf[..n]);
+        sh.state().received += n as u64;
+    }
+    drop(out);
+
+    sh.advance(BUILD);
+    let got: String = hash.finish().as_ref().iter().map(|b| format!("{b:02x}")).collect();
+    if got != asset.sha256 {
+        bail!("the download is damaged (checksum mismatch)");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755))?;
+    }
+    // A binary that can't start here (an older glibc, say) must never replace
+    // one that can.
+    let probe = Command::new(file).arg("--version").stdin(Stdio::null()).output().context("the new version doesn't start")?;
+    if !probe.status.success() {
+        bail!("the new version doesn't start: {}", String::from_utf8_lossy(&probe.stderr).trim());
+    }
+    sh.bail_if_cancelled()
+}
+
+/// Fetch `git_ref` and compile it. Returns the path of the built binary.
+fn build(cfg: &UpdateConfig, git_ref: &str, sh: &Shared) -> Result<PathBuf> {
     let src = src_dir();
     let url = format!("https://github.com/{}.git", cfg.repo);
 
     sh.advance(FETCH);
     if src.join(".git").is_dir() {
         let mut fetch = Command::new("git");
-        fetch.current_dir(&src).args(["fetch", "--depth", "1", "--no-tags", &url, &cfg.branch]);
+        fetch.current_dir(&src).args(["fetch", "--depth", "1", "--no-tags", &url, git_ref]);
         run(sh, fetch, |_| {})?;
         let mut co = Command::new("git");
         co.current_dir(&src).args(["checkout", "--force", "--detach", "FETCH_HEAD"]);
@@ -304,13 +489,13 @@ fn work(cfg: &UpdateConfig, sh: &Shared) -> Result<PathBuf> {
         let _ = std::fs::remove_dir_all(&src);
         std::fs::create_dir_all(config::home_dir())?;
         let mut clone = Command::new("git");
-        clone.args(["clone", "--depth", "1", "--branch", &cfg.branch, &url]).arg(&src);
+        clone.args(["clone", "--depth", "1", "--branch", git_ref, &url]).arg(&src);
         run(sh, clone, |_| {})?;
     }
     if let Ok(o) = Command::new("git").current_dir(&src).args(["rev-parse", "HEAD"]).output()
         && o.status.success()
     {
-        sh.state().target = String::from_utf8_lossy(&o.stdout).trim().to_string();
+        sh.state().target = short(String::from_utf8_lossy(&o.stdout).trim()).to_string();
     }
     sh.bail_if_cancelled()?;
 
@@ -330,14 +515,7 @@ fn work(cfg: &UpdateConfig, sh: &Shared) -> Result<PathBuf> {
         .env("CARGO_TERM_COLOR", "never");
     run(sh, cargo, |line| parse_cargo(line, sh))?;
     sh.bail_if_cancelled()?;
-
-    sh.advance(INSTALL);
-    let exe = std::env::current_exe().context("locating the running blush")?;
-    let built = target_dir.join("release").join(format!("blush{}", std::env::consts::EXE_SUFFIX));
-    install(&built, &exe)?;
-
-    sh.advance(RELAUNCH);
-    Ok(exe)
+    Ok(target_dir.join("release").join(format!("blush{}", std::env::consts::EXE_SUFFIX)))
 }
 
 fn parse_cargo(line: &str, sh: &Shared) {
@@ -438,10 +616,10 @@ fn old_binary(dest: &Path, n: u32) -> PathBuf {
 /// Swap `new` in over `dest` (the running executable).
 fn install(new: &Path, dest: &Path) -> Result<()> {
     if !new.is_file() {
-        bail!("build produced no binary at {}", new.display());
+        bail!("no new binary at {}", new.display());
     }
     let dir = dest.parent().ok_or_else(|| anyhow!("odd install path {}", dest.display()))?;
-    let staged = dir.join(format!(".{}.update", dest.file_name().unwrap_or_default().to_string_lossy()));
+    let staged = dir.join(format!(".{}.{}.update", dest.file_name().unwrap_or_default().to_string_lossy(), std::process::id()));
     std::fs::copy(new, &staged).with_context(|| format!("can't write to {}", dir.display()))?;
 
     #[cfg(windows)]
@@ -723,6 +901,10 @@ fn fmt_dur(d: Duration) -> String {
     if s >= 60 { format!("{}m {:02}s", s / 60, s % 60) } else { format!("{:.1}s", d.as_secs_f32()) }
 }
 
+fn mb(bytes: u64) -> f64 {
+    bytes as f64 / 1e6
+}
+
 fn ellipsize(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         s.to_string()
@@ -787,14 +969,14 @@ fn paint(c: &mut Canvas, v: &View) {
     }
 
     // Subtitle: from → to.
-    let target_short = short(&st.target).to_string();
+    let current = rel.source.current_label();
     let mut sub = vec![
         ("updating  ".to_string(), DIM),
-        (short(BUILD_SHA).to_string(), TEXT),
+        (current.to_string(), TEXT),
         ("  →  ".into(), PINK),
-        (target_short.clone(), TEXT),
+        (st.target.clone(), TEXT),
     ];
-    if BUILD_SHA.is_empty() {
+    if current.is_empty() {
         sub.drain(1..3);
     }
     if rel.ahead_by > 0 {
@@ -808,8 +990,7 @@ fn paint(c: &mut Canvas, v: &View) {
     }
 
     // Stages.
-    let labels = ["check github", "fetch source", "compile", "install", "relaunch"];
-    for (i, label) in labels.iter().enumerate() {
+    for (i, label) in rel.source.stage_labels().iter().enumerate() {
         let y = top + 6 + i as i32;
         let running = i == st.stage && v.result_pending();
         let (icon, icon_fg, label_fg) = if i < st.stage || v.success {
@@ -831,8 +1012,12 @@ fn paint(c: &mut Canvas, v: &View) {
                 1 => "1 new commit".to_string(),
                 n => format!("{n} new commits"),
             },
-            FETCH if running => format!("github.com/{}", v.repo),
-            FETCH if i < st.stage => target_short.clone(),
+            FETCH if running => match &rel.source {
+                Source::Download(a) => format!("{:.1} / {:.1} MB", mb(st.received), mb(a.size)),
+                Source::Build { .. } => format!("github.com/{}", v.repo),
+            },
+            FETCH if i < st.stage => st.target.clone(),
+            BUILD if running && matches!(rel.source, Source::Download(_)) => "checking it runs here".into(),
             BUILD if running => match st.built {
                 Some((n, m)) => format!("{n}/{m}  {}", st.krate),
                 None if st.krate.is_empty() => "warming up cargo".into(),
@@ -898,8 +1083,8 @@ fn animate(cfg: &UpdateConfig, rel: &Release) -> Outcome {
     let sh = Shared::new(rel);
     let mut worker = Some({
         let sh = sh.clone();
-        let cfg = cfg.clone();
-        thread::spawn(move || work(&cfg, &sh))
+        let (cfg, rel) = (cfg.clone(), rel.clone());
+        thread::spawn(move || work(&cfg, &rel, &sh))
     });
 
     let screen = match Screen::enter() {
@@ -966,7 +1151,11 @@ fn animate(cfg: &UpdateConfig, rel: &Release) -> Outcome {
         } else {
             match st.stage {
                 CHECK => 0.02,
-                FETCH => 0.02 + 0.08 * (1.0 - (-stage_t / 2.5).exp()),
+                FETCH => match &rel.source {
+                    Source::Download(a) => 0.02 + 0.90 * (st.received as f32 / a.size.max(1) as f32).min(1.0),
+                    Source::Build { .. } => 0.02 + 0.08 * (1.0 - (-stage_t / 2.5).exp()),
+                },
+                BUILD if matches!(rel.source, Source::Download(_)) => 0.94,
                 BUILD => match st.built {
                     Some((n, m)) if m > 0 => 0.10 + 0.84 * (n as f32 / m as f32),
                     _ => 0.10 + 0.05 * (1.0 - (-stage_t / 4.0).exp()),
@@ -1017,10 +1206,11 @@ fn animate(cfg: &UpdateConfig, rel: &Release) -> Outcome {
     }
     drop(screen);
 
-    let target = short(&sh.state().target).to_string();
+    let target = sh.state().target.clone();
     match result {
         Some(Ok(exe)) => {
-            let from = if BUILD_SHA.is_empty() { String::new() } else { format!("{} → ", short(BUILD_SHA)) };
+            let current = rel.source.current_label();
+            let from = if current.is_empty() { String::new() } else { format!("{current} → ") };
             println!("\x1b[38;2;242;184;207m✿\x1b[0m blush updated {from}{target}");
             Outcome::Updated(exe)
         }
@@ -1038,8 +1228,12 @@ fn animate(cfg: &UpdateConfig, rel: &Release) -> Outcome {
 mod tests {
     use super::*;
 
+    fn from_source() -> Source {
+        Source::Build { git_ref: "experimental".into() }
+    }
+
     fn shared() -> Arc<Shared> {
-        Shared::new(&Release { sha: "abc".into(), ahead_by: 1, message: String::new() })
+        Shared::new(&Release { sha: "abc".into(), ahead_by: 1, message: String::new(), source: from_source() })
     }
 
     #[test]
@@ -1069,7 +1263,7 @@ mod tests {
 
     #[test]
     fn paints_a_frame() {
-        let rel = Release { sha: "e4f5a6b7".into(), ahead_by: 3, message: "feat: pink!".into() };
+        let rel = Release { sha: "e4f5a6b7".into(), ahead_by: 3, message: "feat: pink!".into(), source: from_source() };
         let sh = Shared::new(&rel);
         sh.advance(FETCH);
         sh.advance(BUILD);
@@ -1088,6 +1282,45 @@ mod tests {
             assert_eq!(out.contains("142/248  syntect"), !success);
             assert!(out.contains("█▀▀▄ █    █  █ ▄▀▀▀ █  █"));
         }
+    }
+
+    #[test]
+    fn paints_a_download() {
+        let asset = Asset { tag: "v9.10.11".into(), url: String::new(), size: 12_700_000, sha256: String::new() };
+        let rel = Release { sha: "e4f5a6b7".into(), ahead_by: 3, message: String::new(), source: Source::Download(asset) };
+        let sh = Shared::new(&rel);
+        sh.advance(FETCH);
+        sh.state().received = 6_300_000;
+        let mut c = Canvas::new(70, 22);
+        let st = sh.state();
+        paint(&mut c, &View {
+            rel: &rel, repo: "thePanda-X/blush", st: &st, t: 1.3, shown: 0.5, success: false, failed: false,
+            cancelled: false, cancelling: false, burst: None, err: None,
+        });
+        let out = render(&c);
+        assert!(out.contains(concat!("v", env!("CARGO_PKG_VERSION"), "  →  v9.10.11")), "{out}");
+        assert!(out.contains("6.3 / 12.7 MB"), "{out}");
+        assert!(!out.contains("compile"), "{out}");
+    }
+
+    #[test]
+    fn releases_without_a_usable_binary_are_built_from_their_tag() {
+        let asset = |name: &str, digest: serde_json::Value| {
+            serde_json::json!({ "name": name, "size": 5, "digest": digest, "browser_download_url": "https://x/y" })
+        };
+        let release = |assets: Vec<serde_json::Value>| serde_json::json!({ "tag_name": "v1.2.3", "assets": assets });
+        let from_tag = Source::Build { git_ref: "v1.2.3".into() };
+
+        let v = release(vec![asset("blush-linux-x86_64", "sha256:00".into()), asset("blush-macos-aarch64", "sha256:AB".into())]);
+        assert_eq!(
+            release_source(&v, "blush-macos-aarch64").unwrap(),
+            Source::Download(Asset { tag: "v1.2.3".into(), url: "https://x/y".into(), size: 5, sha256: "ab".into() })
+        );
+        assert_eq!(release_source(&v, "blush-freebsd-x86_64").unwrap(), from_tag);
+        // Without a checksum the binary can't be trusted.
+        let v = release(vec![asset("blush-linux-x86_64", serde_json::Value::Null)]);
+        assert_eq!(release_source(&v, "blush-linux-x86_64").unwrap(), from_tag);
+        assert!(release_source(&serde_json::json!({}), "blush-linux-x86_64").is_err());
     }
 
     #[test]
