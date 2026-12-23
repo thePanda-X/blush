@@ -466,6 +466,7 @@ pub struct App {
     pub scroll_at: Instant,
     /// Numbers that count up instead of jumping.
     pub tweens: crate::anim::Tweens,
+    pub caret: crate::anim::Caret,
     /// Which popup / card is open (0 = none) and since when, for their
     /// fade-in: `[overlay or completion menu, permission or question card]`.
     pub popup: [(u8, Instant); 2],
@@ -650,6 +651,7 @@ impl App {
             scroll_shown: 0.0,
             scroll_at: Instant::now(),
             tweens: Default::default(),
+            caret: Default::default(),
             popup: [(0, Instant::now()); 2],
             git_label,
             quit_armed: None,

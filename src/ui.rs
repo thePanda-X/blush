@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
-use ratatui::layout::{Alignment, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::layout::{Alignment, Position, Rect};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block as WBlock, BorderType, Borders, Clear, Paragraph};
 
@@ -27,6 +27,8 @@ pub const POPUP_FADE: Duration = Duration::from_millis(160);
 const METER_PERIOD_MS: u64 = 6000;
 /// …crossfading over this long at each end.
 const METER_FADE_MS: u64 = 260;
+/// How strongly the prompt cursor's tail tints the cells behind it.
+const TRAIL: f32 = 0.45;
 
 /// Whether the footer meter is mid-crossfade (needs redraws).
 pub fn meter_fading(tick: u64) -> bool {
@@ -64,6 +66,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     f.render_widget(WBlock::default().style(th.base()), full);
     if full.width < 20 || full.height < 8 {
         f.render_widget(Paragraph::new("terminal too small").style(th.muted()), full);
+        app.caret.move_to(None, false);
         return;
     }
     let area = Rect { x: full.x + 1, y: full.y, width: full.width - 2, height: full.height };
@@ -135,7 +138,10 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     if card_h > 0 {
         fade_rect(f.buffer_mut(), card, th.bg, card_alpha);
     }
-    draw_prompt(f, app, &th, prompt, prompt_inner_w);
+    let caret = draw_prompt(f, app, &th, prompt, prompt_inner_w);
+    let blends = matches!((th.bg, th.accent), (Color::Rgb(..), Color::Rgb(..)));
+    let tail = app.caret.move_to(caret, blends && app.config.ui.animations);
+    draw_caret(f.buffer_mut(), app, &th, tail);
     draw_footer(f, app, &th, footer, &mut layout);
     draw_completion(f, app, &th, prompt, &mut layout);
 
@@ -1158,7 +1164,8 @@ fn draw_card(f: &mut Frame, app: &App, th: &Theme, r: Rect, lines: Vec<Line<'sta
 
 // ---------------------------------------------------------------- prompt
 
-fn draw_prompt(f: &mut Frame, app: &App, th: &Theme, r: Rect, inner_w: usize) {
+/// Returns the cursor's cell and row of the text, when the prompt has focus.
+fn draw_prompt(f: &mut Frame, app: &App, th: &Theme, r: Rect, inner_w: usize) -> Option<(Position, usize)> {
     let focused = app.focus == Focus::Prompt && app.permissions.is_empty() && app.question.is_none() && matches!(app.overlay, Overlay::None);
     let mut border = if focused { th.border_active } else { th.border };
     if app.responding {
@@ -1219,11 +1226,9 @@ fn draw_prompt(f: &mut Frame, app: &App, th: &Theme, r: Rect, inner_w: usize) {
             Conn::Ready if app.responding => "Queue a follow-up…",
             Conn::Ready => "Ask Claude anything  ·  / commands  ·  @ files  ·  ! shell",
         };
-        f.buffer_mut().set_string(text_x, inner.y, truncate(ph, inner_w), th.dim());
-        if focused {
-            f.set_cursor_position((text_x, inner.y));
-        }
-        return;
+        // One column in, leaving room for the cursor.
+        f.buffer_mut().set_string(text_x + 1, inner.y, truncate(ph, inner_w.saturating_sub(1)), th.dim());
+        return focused.then(|| (Position::new(text_x, inner.y), 0));
     }
     let rows = app.input.layout(inner_w.max(1));
     let (cr, cc) = app.input.cursor_pos(inner_w.max(1));
@@ -1263,8 +1268,29 @@ fn draw_prompt(f: &mut Frame, app: &App, th: &Theme, r: Rect, inner_w: usize) {
             x += crate::text::width(word) as u16;
         }
     }
-    if focused {
-        f.set_cursor_position((text_x + cc as u16, inner.y + (cr - first) as u16));
+    focused.then(|| (Position::new(text_x + cc as u16, inner.y + (cr - first) as u16), cr))
+}
+
+/// Draw the prompt's cursor, and its tail over the `tail` columns beside it.
+fn draw_caret(buf: &mut Buffer, app: &App, th: &Theme, tail: f32) {
+    let Some(at) = app.caret.at() else { return };
+    let color = if app.focused == Some(false) { th.gray } else { th.accent };
+    let len = tail.abs();
+    for d in 1..=len.ceil() as u16 {
+        let d = d as f32;
+        let coverage = (len - d + 1.0).clamp(0.0, 1.0);
+        let falloff = 1.0 - (d - 1.0) / (len + 1.0);
+        let x = at.x as f32 + d * tail.signum();
+        if let Some(cell) = buf.cell_mut((x as u16, at.y)) {
+            cell.set_bg(blend(cell.bg, color, TRAIL * coverage * falloff));
+        }
+    }
+    let Some(cell) = buf.cell_mut(at) else { return };
+    if !app.config.ui.block_cursor && cell.symbol() == " " {
+        cell.set_symbol(app.config.ui.caret()).set_fg(color);
+    } else {
+        // Reversed, as the background's colour may be the terminal's own, so unknown.
+        cell.set_style(Style::default().fg(color).add_modifier(Modifier::REVERSED));
     }
 }
 
@@ -2011,10 +2037,14 @@ mod tests {
     use ratatui::backend::TestBackend;
     use serde_json::json;
 
-    fn screen(app: &mut App, w: u16, h: u16) -> String {
+    fn cells(app: &mut App, w: u16, h: u16) -> Buffer {
         let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
         term.draw(|f| draw(f, app)).unwrap();
-        let buf = term.backend().buffer().clone();
+        term.backend().buffer().clone()
+    }
+
+    fn screen(app: &mut App, w: u16, h: u16) -> String {
+        let buf = cells(app, w, h);
         (0..h)
             .map(|y| (0..w).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>().trim_end().to_string())
             .collect::<Vec<_>>()
@@ -2283,6 +2313,84 @@ echo bottom-block
             screen(&mut app, w, h);
         }
         assert!(app.animating());
+    }
+
+    #[test]
+    fn prompt_cursor_is_drawn_without_hiding_the_text() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(Config::default(), std::env::temp_dir(), tx, SessionKind::New);
+        let reversed = |b: &Buffer| b.content.iter().filter(|c| c.modifier.contains(Modifier::REVERSED)).cloned().collect::<Vec<_>>();
+        for theme in [Theme::blush(), Theme::terminal()] {
+            app.theme = theme;
+            app.focus = Focus::Prompt;
+            app.focused = None;
+            app.config.ui.block_cursor = false;
+            app.input.set("");
+            let txt = screen(&mut app, 80, 20);
+            assert!(txt.contains(&format!("{PROMPT_ARROW}▏Claude Code is starting")), "{txt}");
+            app.input.set("hello");
+            let txt = screen(&mut app, 80, 20);
+            assert!(txt.contains(&format!("{PROMPT_ARROW}hello▏")), "{txt}");
+
+            // On a character, either shape inverts it.
+            for block in [false, true] {
+                app.config.ui.block_cursor = block;
+                app.input.cursor = 1;
+                let cur = reversed(&cells(&mut app, 80, 20));
+                assert_eq!(cur.iter().map(|c| (c.symbol(), c.fg)).collect::<Vec<_>>(), [("e", app.theme.accent)]);
+                let txt = screen(&mut app, 80, 20);
+                assert!(txt.contains(&format!("{PROMPT_ARROW}hello ")) && !txt.contains('▏'), "{txt}");
+            }
+            app.input.cursor = 5;
+            for (in_front, color) in [(true, app.theme.accent), (false, app.theme.gray)] {
+                app.focused = Some(in_front);
+                let cur = reversed(&cells(&mut app, 80, 20));
+                assert_eq!(cur.iter().map(|c| (c.symbol(), c.fg)).collect::<Vec<_>>(), [(" ", color)]);
+            }
+
+            app.focus = Focus::Scrollback;
+            assert!(reversed(&cells(&mut app, 80, 20)).is_empty());
+            app.config.ui.block_cursor = false;
+            let txt = screen(&mut app, 80, 20);
+            assert!(txt.contains("hello") && !txt.contains('▏'), "{txt}");
+        }
+    }
+
+    #[test]
+    fn prompt_cursor_glides_along_a_line_and_settles() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(Config::default(), std::env::temp_dir(), tx, SessionKind::New);
+        // Cells of the cursor's row with a tinted background.
+        let tinted = |app: &mut App| {
+            let buf = cells(app, 80, 20);
+            let y = app.caret.at().unwrap().y;
+            (0..80).filter(|x| buf[(*x, y)].bg != app.theme.bg).count()
+        };
+        app.input.set("hello world");
+        assert_eq!((tinted(&mut app), app.caret.busy()), (0, false), "just appears");
+
+        app.input.cursor = 0;
+        assert_eq!((tinted(&mut app), app.caret.busy()), (11, true));
+        std::thread::sleep(Duration::from_millis(150));
+        assert!(app.caret.busy(), "until the settled cursor is drawn");
+        assert_eq!((tinted(&mut app), app.caret.busy()), (0, false));
+
+        // A new line jumps, though the prompt grows up and leaves it on the same row.
+        let y = app.caret.at().unwrap().y;
+        app.input.set("hello world\nhi");
+        assert_eq!((tinted(&mut app), app.caret.busy()), (0, false));
+        assert_eq!(app.caret.at().unwrap().y, y);
+
+        // Nothing left waiting for a draw when there's no room for the prompt.
+        app.input.cursor -= 1;
+        assert!(tinted(&mut app) > 0 && app.caret.busy());
+        screen(&mut app, 10, 5);
+        assert!(!app.caret.busy());
+
+        app.config.ui.animations = false;
+        tinted(&mut app);
+        app.input.cursor += 1;
+        assert_eq!((tinted(&mut app), app.caret.busy()), (0, false));
     }
 
     #[test]

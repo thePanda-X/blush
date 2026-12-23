@@ -109,6 +109,7 @@ pub struct UiConfig {
     pub show_thinking: bool,
     /// Expand thinking blocks by default.
     pub expand_thinking: bool,
+    /// Glide the prompt's cursor along the line when it moves.
     pub animations: bool,
     /// Compact layout: runs of tool calls and thinking collapse into one
     /// summary line between responses (Ctrl+G or /compact-mode toggles).
@@ -146,7 +147,7 @@ pub struct AgentConfig {
 }
 
 impl UiConfig {
-    /// The cursor blush draws itself, in text fields other than the prompt.
+    /// The cursor drawn in text fields.
     pub fn caret(&self) -> &'static str {
         if self.block_cursor { "█" } else { "▏" }
     }

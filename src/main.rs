@@ -44,6 +44,7 @@ use crossterm::{cursor, execute, queue};
 use futures::StreamExt;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
+use ratatui::layout::Position;
 use tokio::sync::mpsc;
 
 use app::{App, AppMsg, External, SessionKind};
@@ -242,15 +243,20 @@ fn dunce_canon(p: &std::path::Path) -> PathBuf {
 /// Draws into memory; `present` sends each finished frame to the terminal.
 type Term = Terminal<CrosstermBackend<Vec<u8>>>;
 
-/// Draw a frame and send it in one write, with the cursor hidden until it's
-/// back in place. ratatui on its own paints with the cursor showing and flushes
-/// partway, so a slow terminal shows it jumping around the screen.
-fn present(term: &mut Term, out: &mut impl Write, render: impl FnOnce(&mut ratatui::Frame)) -> io::Result<()> {
-    term.draw(render)?;
+/// Draw a frame and send it in one write; ratatui on its own flushes partway.
+/// The terminal's cursor stays hidden, as showing it again after each frame
+/// makes it flicker: blush draws its own. `render` returns where that is, and
+/// the hidden one follows it, because terminals open IME windows there.
+fn present(term: &mut Term, out: &mut impl Write, render: impl FnOnce(&mut ratatui::Frame) -> Option<Position>) -> io::Result<()> {
+    let mut caret = None;
+    term.draw(|f| caret = render(f))?;
     let mut frame = Vec::new();
     // Terminals without synchronized updates ignore them; hiding covers those.
     queue!(frame, BeginSynchronizedUpdate, cursor::Hide)?;
     frame.append(term.backend_mut().writer_mut());
+    if let Some(p) = caret {
+        queue!(frame, cursor::MoveTo(p.x, p.y))?;
+    }
     queue!(frame, EndSynchronizedUpdate)?;
     out.write_all(&frame)?;
     out.flush()
@@ -287,7 +293,7 @@ fn restore_terminal(enhanced: bool, mouse: bool) {
         let _ = execute!(out, DisableMouseCapture);
     }
     let _ = execute!(out, DisableFocusChange);
-    let _ = execute!(out, DisableBracketedPaste, LeaveAlternateScreen, cursor::SetCursorStyle::DefaultUserShape, cursor::Show);
+    let _ = execute!(out, DisableBracketedPaste, LeaveAlternateScreen, cursor::Show);
     let _ = terminal::disable_raw_mode();
 }
 
@@ -337,8 +343,6 @@ async fn run_tui(
     let started = Instant::now();
     let mut timers = Timers::new(started);
     let mut last_title = String::new();
-    // The cursor shape the terminal was last given; None = not set yet.
-    let mut block_cursor = None;
 
     // Run the loop in a block so that an I/O error from drawing still falls
     // through to the agent shutdown and terminal restore below.
@@ -352,13 +356,11 @@ async fn run_tui(
             }
             if app.dirty {
                 app.dirty = false;
-                let block = app.config.ui.block_cursor;
-                if block_cursor != Some(block) {
-                    block_cursor = Some(block);
-                    let style = if block { cursor::SetCursorStyle::SteadyBlock } else { cursor::SetCursorStyle::SteadyBar };
-                    execute!(io::stdout(), style)?;
-                }
-                present(&mut term, &mut io::stdout(), |f| ui::draw(f, &mut app))?;
+                present(&mut term, &mut io::stdout(), |f| {
+                    ui::draw(f, &mut app);
+                    app.caret.at()
+                })?;
+                timers.next_caret = Instant::now() + CARET_FRAME;
                 let title = if app.responding {
                     format!("Responding - {}", app.terminal_title)
                 } else {
@@ -405,7 +407,9 @@ async fn run_tui(
                 _ = tokio::time::sleep_until(wake.into()) => {
                     let now = Instant::now();
                     app.tick = now.duration_since(started).as_millis() as u64 / anim::TICK_MS;
-                    timers.next_frame = now + FRAME;
+                    if app.caret.busy() && now >= timers.next_caret {
+                        app.dirty = true;
+                    }
                     if app.web.is_some() && app.web_dirty && now >= timers.next_web {
                         // Batched: at most every WEB_EVERY, and only after a change.
                         app.web_dirty = false;
@@ -429,16 +433,20 @@ async fn run_tui(
                         // didn't come through an event or message.
                         app.web_dirty = true;
                     }
-                    // Every 6s: the subscription meter alternates 5h / weekly.
-                    let meter_flip = !app.limits.is_empty() && crate::ui::meter_fading(app.tick);
-                    if app.reveal_stream() {
-                        app.dirty = true;
-                    }
-                    if app.poll_bg_view() {
-                        app.dirty = true;
-                    }
-                    if app.wants_frames() || meter_flip || app.poll_narrator() {
-                        app.dirty = true;
+                    // Not on every wake: each run reveals a step more of the streamed text.
+                    if now >= timers.next_frame {
+                        timers.next_frame = now + FRAME;
+                        // Every 6s: the subscription meter alternates 5h / weekly.
+                        let meter_flip = !app.limits.is_empty() && crate::ui::meter_fading(app.tick);
+                        if app.reveal_stream() {
+                            app.dirty = true;
+                        }
+                        if app.poll_bg_view() {
+                            app.dirty = true;
+                        }
+                        if app.wants_frames() || meter_flip || app.poll_narrator() {
+                            app.dirty = true;
+                        }
                     }
                 }
             }
@@ -463,7 +471,6 @@ async fn run_tui(
                 let (t, e) = setup_terminal(mouse)?;
                 term = t;
                 enhanced = e;
-                block_cursor = None;
                 term.clear()?;
                 app.dirty = true;
                 app.after_login().await;
@@ -486,6 +493,9 @@ async fn run_tui(
 
 /// One animation frame (~30 fps), while something moves.
 const FRAME: Duration = Duration::from_millis(anim::TICK_MS);
+/// Between frames while the prompt's cursor glides, for ~60 fps. Windows wakes
+/// sleepers every 15.6ms, so waiting a full 16 would skip every other frame.
+const CARET_FRAME: Duration = Duration::from_millis(12);
 /// How often a voice or the task viewer is polled while one is open.
 const POLL_EVERY: Duration = Duration::from_millis(100);
 /// Web sync: changes are batched into at most one sync this often.
@@ -498,6 +508,7 @@ const USAGE_EVERY: Duration = Duration::from_secs(60);
 /// idle blush wakes a couple of times a second rather than thirty.
 struct Timers {
     next_frame: Instant,
+    next_caret: Instant,
     next_web: Instant,
     next_git: Instant,
     next_usage: Instant,
@@ -505,13 +516,16 @@ struct Timers {
 
 impl Timers {
     fn new(now: Instant) -> Timers {
-        Timers { next_frame: now, next_web: now, next_git: now + GIT_EVERY, next_usage: now + USAGE_EVERY }
+        Timers { next_frame: now, next_caret: now, next_web: now, next_git: now + GIT_EVERY, next_usage: now + USAGE_EVERY }
     }
 
     fn wake_at(&self, app: &App, started: Instant, now: Instant) -> Instant {
         let mut wake = self.next_git.min(self.next_usage);
         if app.web.is_some() && app.web_dirty {
             wake = wake.min(self.next_web);
+        }
+        if app.caret.busy() {
+            wake = wake.min(self.next_caret);
         }
         if app.wants_frames() {
             wake = wake.min(self.next_frame);
@@ -558,14 +572,15 @@ mod tests {
         for text in ["first", "second"] {
             present(&mut term, &mut out, |f| {
                 f.render_widget(text, Rect::new(60, 20, 10, 1));
-                f.set_cursor_position((4, 2));
+                Some(Position::new(4, 2))
             })
             .unwrap();
         }
         assert_eq!(out.0.len(), 2, "one write per frame: {:?}", out.0);
         for frame in &out.0 {
             assert!(frame.starts_with("\x1b[?2026h\x1b[?25l"), "{frame:?}");
-            assert!(frame.ends_with("\x1b[?25h\x1b[3;5H\x1b[?2026l"), "{frame:?}");
+            assert!(!frame.contains("\x1b[?25h"), "{frame:?}");
+            assert!(frame.ends_with("\x1b[3;5H\x1b[?2026l"), "the hidden cursor follows: {frame:?}");
         }
     }
 }

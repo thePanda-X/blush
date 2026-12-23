@@ -8,7 +8,7 @@ use std::cell::Cell;
 use std::time::{Duration, Instant};
 
 use ratatui::buffer::Buffer;
-use ratatui::layout::Rect;
+use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Style};
 use ratatui::text::Span;
 
@@ -117,6 +117,57 @@ impl Tweens {
     }
 }
 
+/// How long the tail of the prompt's cursor takes to catch up with it.
+const GLIDE: Duration = Duration::from_millis(120);
+
+/// The prompt's cursor. It's always drawn where it really is, so typing never
+/// lags; when it moves along a line, only a tail glides after it.
+#[derive(Default)]
+pub struct Caret {
+    /// Its cell, and the row of the text it's on. The prompt grows upwards, so
+    /// a new row of text often lands on the same row of the screen.
+    at: Option<(Position, usize)>,
+    /// The column the tail set off from, and when.
+    glide: Option<(f32, Instant)>,
+}
+
+impl Caret {
+    /// Move to `to` (None = hidden). Returns how many columns the tail is from
+    /// it, negative when it's to the left. Call once per draw.
+    pub fn move_to(&mut self, to: Option<(Position, usize)>, animate: bool) -> f32 {
+        let from = std::mem::replace(&mut self.at, to);
+        let (from, to) = match (from, to) {
+            (Some((a, a_row)), Some((b, b_row))) if animate && a.y == b.y && a_row == b_row => (a.x as f32, b.x as f32),
+            _ => {
+                self.glide = None;
+                return 0.0;
+            }
+        };
+        let mut tail = from;
+        if let Some((start, at)) = self.glide {
+            let t = progress(at, GLIDE);
+            if t < 1.0 {
+                tail = start + (from - start) * ease_out(t);
+            } else {
+                self.glide = None;
+            }
+        }
+        if from != to {
+            self.glide = Some((tail, Instant::now()));
+        }
+        tail - to
+    }
+
+    pub fn at(&self) -> Option<Position> {
+        self.at.map(|(cell, _)| cell)
+    }
+
+    /// Whether the last draw still had a tail (so another one is needed).
+    pub fn busy(&self) -> bool {
+        self.glide.is_some()
+    }
+}
+
 /// `text` with a soft highlight sweeping across it, left to right.
 pub fn shimmer(text: &str, tick: u64, base: Color, hi: Color) -> Vec<Span<'static>> {
     let chars: Vec<char> = text.chars().collect();
@@ -179,6 +230,18 @@ mod tests {
         assert_eq!(t.get(10.0), 10.0);
         assert!(!t.busy());
         assert_eq!(t.get(0.0), 0.0);
+    }
+
+    #[test]
+    fn caret_tail_carries_on_from_where_it_is() {
+        let at = |x| Some((Position::new(x, 0), 0));
+        // Retried, as a stall between the moves lets the tail arrive.
+        assert!((0..20).any(|_| {
+            let mut c = Caret::default();
+            assert_eq!(c.move_to(at(0), true), 0.0);
+            assert_eq!(c.move_to(at(10), true), -10.0);
+            c.move_to(at(12), true) < -2.0
+        }));
     }
 
     #[test]
